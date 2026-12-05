@@ -90,3 +90,13 @@ npm test
 ## 开源协议
 
 [MIT License](LICENSE)
+
+---
+
+## 附：Windows 桌面托盘版（全系统通用）
+
+除了浏览器扩展，项目在 `desktop/` 目录下还提供了原生 Windows 系统托盘程序（不依赖浏览器，可在任意软件、游戏、桌面客户端中使用）：
+
+- **构建运行**：在 Windows 上运行 `powershell -ExecutionPolicy Bypass -File desktop\build.ps1` 即可使用系统内置 .NET Framework 编译生成 `desktop\LocalFill.exe`（约 32 KB，零外部依赖）。
+- **全局快捷键**：在任何窗口输入框按下 **`Ctrl + Alt + F`**，即可呼出快捷填充窗口并自动填入手机号、邮箱或账号密码；支持开机自启动与 15 分钟无操作自动锁定。
+- **纯本地加密**：数据保存于 `%LOCALAPPDATA%\LocalFill\vault.enc.json`，采用 `PBKDF2-SHA256 + AES-256-CBC + HMAC-SHA256` 加密。

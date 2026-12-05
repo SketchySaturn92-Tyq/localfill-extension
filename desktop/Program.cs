@@ -1,0 +1,1110 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace LocalFillDesktop
+{
+    static class NativeMethods
+    {
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_ALT = 0x0001;
+        public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_NOREPEAT = 0x4000;
+
+        [DllImport("user32.dll")]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+    }
+
+    public class VaultItem
+    {
+        public string id { get; set; }
+        public string category { get; set; } // account, phone, email, password, custom
+        public string label { get; set; }
+        public string value { get; set; }
+        public string username { get; set; }
+        public string password { get; set; }
+        public string notes { get; set; }
+        public long updatedAt { get; set; }
+    }
+
+    public class VaultData
+    {
+        public int version { get; set; }
+        public long updatedAt { get; set; }
+        public List<VaultItem> items { get; set; }
+    }
+
+    public class EncryptedEnvelope
+    {
+        public int version { get; set; }
+        public string kdf { get; set; }
+        public int iterations { get; set; }
+        public string salt { get; set; }
+        public string iv { get; set; }
+        public string ciphertext { get; set; }
+        public string hmac { get; set; }
+    }
+
+    static class CryptoService
+    {
+        private const int Iterations = 120000;
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+
+        public static byte[] RandomBytes(int count)
+        {
+            var buf = new byte[count];
+            using (var rng = new RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(buf);
+            }
+            return buf;
+        }
+
+        private static void DeriveKeys(string masterPassword, byte[] salt, int iterations, out byte[] encKey, out byte[] macKey)
+        {
+            using (var kdf = new Rfc2898DeriveBytes(masterPassword, salt, iterations, HashAlgorithmName.SHA256))
+            {
+                byte[] combined = kdf.GetBytes(64);
+                encKey = new byte[32];
+                macKey = new byte[32];
+                Buffer.BlockCopy(combined, 0, encKey, 0, 32);
+                Buffer.BlockCopy(combined, 32, macKey, 0, 32);
+            }
+        }
+
+        private static byte[] ComputeMac(byte[] macKey, byte[] iv, byte[] cipher)
+        {
+            using (var hmac = new HMACSHA256(macKey))
+            {
+                byte[] data = new byte[iv.Length + cipher.Length];
+                Buffer.BlockCopy(iv, 0, data, 0, iv.Length);
+                Buffer.BlockCopy(cipher, 0, data, iv.Length, cipher.Length);
+                return hmac.ComputeHash(data);
+            }
+        }
+
+        private static bool FixedTimeEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        public static string EncryptVault(VaultData vault, string masterPassword)
+        {
+            byte[] salt = RandomBytes(16);
+            byte[] iv = RandomBytes(16);
+            byte[] encKey, macKey;
+            DeriveKeys(masterPassword, salt, Iterations, out encKey, out macKey);
+
+            byte[] plain = Encoding.UTF8.GetBytes(Json.Serialize(vault));
+            byte[] cipher;
+            using (var aes = new AesCryptoServiceProvider())
+            {
+                aes.KeySize = 256;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = encKey;
+                aes.IV = iv;
+                using (var enc = aes.CreateEncryptor())
+                {
+                    cipher = enc.TransformFinalBlock(plain, 0, plain.Length);
+                }
+            }
+
+            byte[] mac = ComputeMac(macKey, iv, cipher);
+            var env = new EncryptedEnvelope
+            {
+                version = 1,
+                kdf = "PBKDF2-SHA256",
+                iterations = Iterations,
+                salt = Convert.ToBase64String(salt),
+                iv = Convert.ToBase64String(iv),
+                ciphertext = Convert.ToBase64String(cipher),
+                hmac = Convert.ToBase64String(mac)
+            };
+            return Json.Serialize(env);
+        }
+
+        public static VaultData DecryptVault(string rawJson, string masterPassword)
+        {
+            var env = Json.Deserialize<EncryptedEnvelope>(rawJson);
+            if (env == null || string.IsNullOrEmpty(env.salt) || string.IsNullOrEmpty(env.iv) || string.IsNullOrEmpty(env.ciphertext))
+                throw new InvalidOperationException("INVALID_FORMAT");
+
+            byte[] salt = Convert.FromBase64String(env.salt);
+            byte[] iv = Convert.FromBase64String(env.iv);
+            byte[] cipher = Convert.FromBase64String(env.ciphertext);
+            byte[] expectedMac = Convert.FromBase64String(env.hmac ?? "");
+            int iters = env.iterations > 0 ? env.iterations : Iterations;
+
+            byte[] encKey, macKey;
+            DeriveKeys(masterPassword, salt, iters, out encKey, out macKey);
+
+            byte[] actualMac = ComputeMac(macKey, iv, cipher);
+            if (!FixedTimeEquals(actualMac, expectedMac))
+                throw new CryptographicException("INVALID_PASSWORD");
+
+            byte[] plain;
+            using (var aes = new AesCryptoServiceProvider())
+            {
+                aes.KeySize = 256;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = encKey;
+                aes.IV = iv;
+                using (var dec = aes.CreateDecryptor())
+                {
+                    plain = dec.TransformFinalBlock(cipher, 0, cipher.Length);
+                }
+            }
+
+            var vault = Json.Deserialize<VaultData>(Encoding.UTF8.GetString(plain));
+            if (vault.items == null) vault.items = new List<VaultItem>();
+            return vault;
+        }
+
+        public static string GenerateStrongPassword(int length = 16)
+        {
+            const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+            const string lower = "abcdefghijkmnopqrstuvwxyz";
+            const string digits = "23456789";
+            const string symbols = "!@#$%^&*_-+=?";
+            string all = upper + lower + digits + symbols;
+
+            var chars = new char[length];
+            chars[0] = upper[NextInt(upper.Length)];
+            chars[1] = lower[NextInt(lower.Length)];
+            chars[2] = digits[NextInt(digits.Length)];
+            chars[3] = symbols[NextInt(symbols.Length)];
+            for (int i = 4; i < length; i++)
+            {
+                chars[i] = all[NextInt(all.Length)];
+            }
+            for (int i = chars.Length - 1; i > 0; i--)
+            {
+                int j = NextInt(i + 1);
+                char tmp = chars[i];
+                chars[i] = chars[j];
+                chars[j] = tmp;
+            }
+            return new string(chars);
+        }
+
+        private static int NextInt(int max)
+        {
+            uint limit = uint.MaxValue - (uint.MaxValue % (uint)max);
+            byte[] buf = new byte[4];
+            using (var rng = new RNGCryptoServiceProvider())
+            {
+                while (true)
+                {
+                    rng.GetBytes(buf);
+                    uint val = BitConverter.ToUInt32(buf, 0);
+                    if (val < limit) return (int)(val % (uint)max);
+                }
+            }
+        }
+    }
+
+    static class Theme
+    {
+        public static readonly Font UIFont = new Font("Microsoft YaHei UI", 9.5f);
+        public static readonly Font BoldFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+        public static readonly Font TitleFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Bold);
+        public static readonly Color Primary = Color.FromArgb(79, 70, 229);
+        public static readonly Color Bg = Color.FromArgb(248, 250, 252);
+        public static readonly Color Text = Color.FromArgb(15, 23, 42);
+        public static readonly Color Muted = Color.FromArgb(100, 116, 139);
+
+        public static Icon CreateAppIcon()
+        {
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var brush = new LinearGradientBrush(new Rectangle(0, 0, 32, 32),
+                    Color.FromArgb(79, 70, 229), Color.FromArgb(55, 48, 163), 45f))
+                using (var path = RoundedRect(new Rectangle(1, 1, 30, 30), 7))
+                {
+                    g.FillPath(brush, path);
+                }
+
+                // Gold lightning bolt
+                var bolt = new Point[]
+                {
+                    new Point(18, 5),
+                    new Point(9, 17),
+                    new Point(15, 17),
+                    new Point(13, 27),
+                    new Point(23, 14),
+                    new Point(17, 14)
+                };
+                using (var boltBrush = new SolidBrush(Color.FromArgb(250, 204, 21)))
+                {
+                    g.FillPolygon(boltBrush, bolt);
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        private static GraphicsPath RoundedRect(Rectangle bounds, int radius)
+        {
+            int d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    class PasswordPromptDialog : Form
+    {
+        private readonly TextBox txtPwd;
+        private readonly TextBox txtConfirm;
+        private readonly Label lblError;
+        public string Password { get; private set; }
+
+        public PasswordPromptDialog(bool isSetup)
+        {
+            Text = isSetup ? "LocalFill - 初始化本地加密保险库" : "LocalFill - 解锁保险库";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Bg;
+            Font = Theme.UIFont;
+            ClientSize = new Size(370, isSetup ? 245 : 185);
+            TopMost = true;
+
+            var lblTitle = new Label
+            {
+                Text = isSetup ? "欢迎使用 LocalFill 桌面快填" : "🔒 保险库已锁定，请输入主密码",
+                Font = Theme.TitleFont,
+                ForeColor = Theme.Text,
+                Location = new Point(20, 16),
+                AutoSize = true
+            };
+
+            var lblDesc = new Label
+            {
+                Text = isSetup ? "数据仅保存在本机并采用 PBKDF2 + AES-256 加密" : "解锁后可在任意软件中使用 Ctrl+Alt+F 快捷填充",
+                ForeColor = Theme.Muted,
+                Location = new Point(20, 44),
+                AutoSize = true
+            };
+
+            txtPwd = new TextBox
+            {
+                Location = new Point(20, 74),
+                Width = 330,
+                UseSystemPasswordChar = true
+            };
+
+            int y = 108;
+            if (isSetup)
+            {
+                var lblConfirm = new Label { Text = "确认主密码：", Location = new Point(20, y), AutoSize = true };
+                Controls.Add(lblConfirm);
+                txtConfirm = new TextBox
+                {
+                    Location = new Point(20, y + 22),
+                    Width = 330,
+                    UseSystemPasswordChar = true
+                };
+                Controls.Add(txtConfirm);
+                y += 58;
+            }
+
+            lblError = new Label
+            {
+                ForeColor = Color.FromArgb(220, 38, 38),
+                Location = new Point(20, y),
+                Size = new Size(330, 20)
+            };
+
+            var btnOk = new Button
+            {
+                Text = isSetup ? "创建本地保险库" : "解锁",
+                BackColor = Theme.Primary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Location = new Point(230, y + 26),
+                Size = new Size(120, 34)
+            };
+            btnOk.FlatAppearance.BorderSize = 0;
+
+            var btnCancel = new Button
+            {
+                Text = "取消",
+                Location = new Point(140, y + 26),
+                Size = new Size(80, 34),
+                DialogResult = DialogResult.Cancel
+            };
+
+            btnOk.Click += (s, e) =>
+            {
+                if (string.IsNullOrEmpty(txtPwd.Text) || txtPwd.Text.Length < 4)
+                {
+                    lblError.Text = "主密码至少需要 4 位字符";
+                    return;
+                }
+                if (isSetup && txtPwd.Text != txtConfirm.Text)
+                {
+                    lblError.Text = "两次输入的主密码不一致";
+                    return;
+                }
+                Password = txtPwd.Text;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            Controls.AddRange(new Control[] { lblTitle, lblDesc, txtPwd, lblError, btnOk, btnCancel });
+            AcceptButton = btnOk;
+            CancelButton = btnCancel;
+        }
+    }
+
+    class ItemEditorDialog : Form
+    {
+        private readonly ComboBox cmbCat;
+        private readonly TextBox txtLabel;
+        private readonly TextBox txtValue;
+        private readonly TextBox txtUser;
+        private readonly TextBox txtPass;
+        private readonly Panel pnlSingle;
+        private readonly Panel pnlAccount;
+        public VaultItem ResultItem { get; private set; }
+
+        public ItemEditorDialog(VaultItem existing = null)
+        {
+            Text = existing == null ? "新增预设信息" : "编辑预设信息";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Bg;
+            Font = Theme.UIFont;
+            ClientSize = new Size(390, 320);
+            TopMost = true;
+
+            var lblCat = new Label { Text = "类型", Location = new Point(20, 16), AutoSize = true };
+            cmbCat = new ComboBox
+            {
+                Location = new Point(20, 38),
+                Width = 350,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            cmbCat.Items.AddRange(new object[]
+            {
+                "📱 手机号",
+                "📧 常用邮箱",
+                "🔐 账号套装（账号 + 密码）",
+                "🔑 常用密码",
+                "📝 自定义文本"
+            });
+
+            var lblName = new Label { Text = "名称标签", Location = new Point(20, 72), AutoSize = true };
+            txtLabel = new TextBox { Location = new Point(20, 94), Width = 350 };
+
+            pnlSingle = new Panel { Location = new Point(20, 128), Size = new Size(350, 70) };
+            var lblVal = new Label { Text = "内容值", Location = new Point(0, 0), AutoSize = true };
+            txtValue = new TextBox { Location = new Point(0, 22), Width = 268 };
+            var btnGenSingle = new Button { Text = "随机生成", Location = new Point(274, 21), Size = new Size(76, 26) };
+            btnGenSingle.Click += (s, e) => txtValue.Text = CryptoService.GenerateStrongPassword(16);
+            pnlSingle.Controls.AddRange(new Control[] { lblVal, txtValue, btnGenSingle });
+
+            pnlAccount = new Panel { Location = new Point(20, 128), Size = new Size(350, 120), Visible = false };
+            var lblU = new Label { Text = "账号 / 邮箱 / 手机号", Location = new Point(0, 0), AutoSize = true };
+            txtUser = new TextBox { Location = new Point(0, 22), Width = 350 };
+            var lblP = new Label { Text = "密码", Location = new Point(0, 56), AutoSize = true };
+            txtPass = new TextBox { Location = new Point(0, 78), Width = 268 };
+            var btnGenAcc = new Button { Text = "随机生成", Location = new Point(274, 77), Size = new Size(76, 26) };
+            btnGenAcc.Click += (s, e) => txtPass.Text = CryptoService.GenerateStrongPassword(16);
+            pnlAccount.Controls.AddRange(new Control[] { lblU, txtUser, lblP, txtPass, btnGenAcc });
+
+            cmbCat.SelectedIndexChanged += (s, e) =>
+            {
+                bool isAccount = cmbCat.SelectedIndex == 2;
+                pnlAccount.Visible = isAccount;
+                pnlSingle.Visible = !isAccount;
+                btnGenSingle.Visible = cmbCat.SelectedIndex == 3;
+            };
+
+            var btnSave = new Button
+            {
+                Text = "加密保存",
+                BackColor = Theme.Primary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Location = new Point(270, 268),
+                Size = new Size(100, 34)
+            };
+            btnSave.FlatAppearance.BorderSize = 0;
+            var btnCancel = new Button { Text = "取消", Location = new Point(180, 268), Size = new Size(80, 34), DialogResult = DialogResult.Cancel };
+
+            if (existing != null)
+            {
+                txtLabel.Text = existing.label;
+                txtValue.Text = existing.value;
+                txtUser.Text = existing.username;
+                txtPass.Text = existing.password;
+                switch (existing.category)
+                {
+                    case "phone": cmbCat.SelectedIndex = 0; break;
+                    case "email": cmbCat.SelectedIndex = 1; break;
+                    case "account": cmbCat.SelectedIndex = 2; break;
+                    case "password": cmbCat.SelectedIndex = 3; break;
+                    default: cmbCat.SelectedIndex = 4; break;
+                }
+            }
+            else
+            {
+                cmbCat.SelectedIndex = 0;
+            }
+
+            btnSave.Click += (s, e) =>
+            {
+                string label = txtLabel.Text.Trim();
+                if (string.IsNullOrEmpty(label))
+                {
+                    MessageBox.Show("请填写名称标签", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                string[] map = { "phone", "email", "account", "password", "custom" };
+                string cat = map[cmbCat.SelectedIndex];
+                if (cat == "account")
+                {
+                    if (string.IsNullOrEmpty(txtUser.Text) && string.IsNullOrEmpty(txtPass.Text))
+                    {
+                        MessageBox.Show("请至少填写账号或密码", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+                else if (string.IsNullOrEmpty(txtValue.Text))
+                {
+                    MessageBox.Show("请填写内容值", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                ResultItem = new VaultItem
+                {
+                    id = existing != null ? existing.id : Guid.NewGuid().ToString("N"),
+                    category = cat,
+                    label = label,
+                    value = cat == "account" ? "" : txtValue.Text.Trim(),
+                    username = cat == "account" ? txtUser.Text.Trim() : "",
+                    password = cat == "account" ? txtPass.Text : "",
+                    updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                };
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            Controls.AddRange(new Control[] { lblCat, cmbCat, lblName, txtLabel, pnlSingle, pnlAccount, btnSave, btnCancel });
+            AcceptButton = btnSave;
+            CancelButton = btnCancel;
+        }
+    }
+
+    class QuickPickerForm : Form
+    {
+        private readonly TextBox txtSearch;
+        private readonly ListBox lstItems;
+        private readonly List<VaultItem> allItems;
+        private List<VaultItem> filtered = new List<VaultItem>();
+        public VaultItem SelectedItem { get; private set; }
+        public string FillMode { get; private set; } // "auto", "username", "password", "copy"
+
+        public QuickPickerForm(List<VaultItem> items)
+        {
+            allItems = items ?? new List<VaultItem>();
+            Text = "LocalFill 快捷填充";
+            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.White;
+            Font = Theme.UIFont;
+            ClientSize = new Size(380, 340);
+            TopMost = true;
+            ShowInTaskbar = false;
+
+            var lbl = new Label
+            {
+                Text = "⚡ 选择要填入当前输入框的信息（Enter 直接填入，Esc 取消）",
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Theme.Primary,
+                Location = new Point(12, 10),
+                AutoSize = true
+            };
+
+            txtSearch = new TextBox { Location = new Point(12, 34), Width = 356 };
+            lstItems = new ListBox
+            {
+                Location = new Point(12, 66),
+                Size = new Size(356, 215),
+                IntegralHeight = false,
+                Font = Theme.UIFont
+            };
+
+            var btnFill = new Button
+            {
+                Text = "填入 (Enter)",
+                BackColor = Theme.Primary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Location = new Point(258, 292),
+                Size = new Size(110, 34)
+            };
+            btnFill.FlatAppearance.BorderSize = 0;
+
+            var btnCopy = new Button
+            {
+                Text = "仅复制",
+                Location = new Point(170, 292),
+                Size = new Size(80, 34)
+            };
+
+            var btnUserOnly = new Button
+            {
+                Text = "仅填账号",
+                Location = new Point(12, 292),
+                Size = new Size(76, 34),
+                Visible = false
+            };
+
+            var btnPassOnly = new Button
+            {
+                Text = "仅填密码",
+                Location = new Point(92, 292),
+                Size = new Size(76, 34),
+                Visible = false
+            };
+
+            Action updateButtons = () =>
+            {
+                int idx = lstItems.SelectedIndex;
+                bool isAccount = idx >= 0 && idx < filtered.Count && filtered[idx].category == "account";
+                btnUserOnly.Visible = isAccount;
+                btnPassOnly.Visible = isAccount;
+            };
+
+            Action refreshList = () =>
+            {
+                string q = txtSearch.Text.Trim().ToLowerInvariant();
+                filtered = new List<VaultItem>();
+                lstItems.Items.Clear();
+                foreach (var item in allItems)
+                {
+                    string hay = (item.label + " " + item.username + " " + (item.category == "password" ? "" : item.value)).ToLowerInvariant();
+                    if (string.IsNullOrEmpty(q) || hay.Contains(q))
+                    {
+                        filtered.Add(item);
+                        lstItems.Items.Add(FormatRow(item));
+                    }
+                }
+                if (lstItems.Items.Count > 0) lstItems.SelectedIndex = 0;
+                updateButtons();
+            };
+
+            Action<string> submit = (mode) =>
+            {
+                if (lstItems.SelectedIndex < 0 || lstItems.SelectedIndex >= filtered.Count) return;
+                SelectedItem = filtered[lstItems.SelectedIndex];
+                FillMode = mode;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            txtSearch.TextChanged += (s, e) => refreshList();
+            txtSearch.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Down && lstItems.Items.Count > 0)
+                {
+                    lstItems.SelectedIndex = Math.Min(lstItems.Items.Count - 1, lstItems.SelectedIndex + 1);
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.Up && lstItems.Items.Count > 0)
+                {
+                    lstItems.SelectedIndex = Math.Max(0, lstItems.SelectedIndex - 1);
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.Enter)
+                {
+                    submit("auto");
+                    e.Handled = true;
+                }
+            };
+            lstItems.SelectedIndexChanged += (s, e) => updateButtons();
+            lstItems.DoubleClick += (s, e) => submit("auto");
+            lstItems.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) submit("auto"); };
+
+            btnFill.Click += (s, e) => submit("auto");
+            btnCopy.Click += (s, e) => submit("copy");
+            btnUserOnly.Click += (s, e) => submit("username");
+            btnPassOnly.Click += (s, e) => submit("password");
+
+            Controls.AddRange(new Control[] { lbl, txtSearch, lstItems, btnUserOnly, btnPassOnly, btnCopy, btnFill });
+            CancelButton = new Button { DialogResult = DialogResult.Cancel };
+            refreshList();
+        }
+
+        private static string FormatRow(VaultItem item)
+        {
+            string icon = item.category == "phone" ? "📱" :
+                          item.category == "email" ? "📧" :
+                          item.category == "account" ? "🔐" :
+                          item.category == "password" ? "🔑" : "📝";
+            string preview = item.category == "password" ? "••••••••" :
+                             item.category == "account" ? (item.username + " · ••••••") :
+                             item.value;
+            return string.Format("{0} {1}   ({2})", icon, item.label, preview);
+        }
+    }
+
+    class ManagerForm : Form
+    {
+        private readonly ListBox lstItems;
+        private readonly Func<VaultData> getVault;
+        private readonly Action<VaultData> saveVault;
+
+        public ManagerForm(Func<VaultData> getVault, Action<VaultData> saveVault)
+        {
+            this.getVault = getVault;
+            this.saveVault = saveVault;
+
+            Text = "LocalFill 桌面版 - 预设信息管理";
+            Size = new Size(480, 420);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Bg;
+            Font = Theme.UIFont;
+            Icon = Theme.CreateAppIcon();
+
+            var lblHint = new Label
+            {
+                Text = "在任意软件或网页输入框按下 Ctrl + Alt + F 即可呼出快填窗口",
+                ForeColor = Theme.Muted,
+                Location = new Point(16, 12),
+                AutoSize = true
+            };
+
+            lstItems = new ListBox
+            {
+                Location = new Point(16, 40),
+                Size = new Size(432, 275),
+                IntegralHeight = false
+            };
+
+            var btnAdd = new Button
+            {
+                Text = "+ 新增预设",
+                BackColor = Theme.Primary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Location = new Point(16, 330),
+                Size = new Size(100, 34)
+            };
+            btnAdd.FlatAppearance.BorderSize = 0;
+
+            var btnEdit = new Button { Text = "编辑", Location = new Point(124, 330), Size = new Size(76, 34) };
+            var btnDelete = new Button { Text = "删除", Location = new Point(208, 330), Size = new Size(76, 34) };
+            var btnClose = new Button { Text = "隐藏到托盘", Location = new Point(348, 330), Size = new Size(100, 34) };
+
+            btnAdd.Click += (s, e) =>
+            {
+                using (var dlg = new ItemEditorDialog())
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        var v = getVault();
+                        v.items.Insert(0, dlg.ResultItem);
+                        saveVault(v);
+                        RefreshList();
+                    }
+                }
+            };
+
+            btnEdit.Click += (s, e) =>
+            {
+                var v = getVault();
+                int idx = lstItems.SelectedIndex;
+                if (idx < 0 || idx >= v.items.Count) return;
+                using (var dlg = new ItemEditorDialog(v.items[idx]))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        v.items[idx] = dlg.ResultItem;
+                        saveVault(v);
+                        RefreshList();
+                    }
+                }
+            };
+
+            btnDelete.Click += (s, e) =>
+            {
+                var v = getVault();
+                int idx = lstItems.SelectedIndex;
+                if (idx < 0 || idx >= v.items.Count) return;
+                v.items.RemoveAt(idx);
+                saveVault(v);
+                RefreshList();
+            };
+
+            btnClose.Click += (s, e) => Hide();
+            FormClosing += (s, e) =>
+            {
+                if (e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    Hide();
+                }
+            };
+
+            Controls.AddRange(new Control[] { lblHint, lstItems, btnAdd, btnEdit, btnDelete, btnClose });
+            RefreshList();
+        }
+
+        public void RefreshList()
+        {
+            lstItems.Items.Clear();
+            var v = getVault();
+            foreach (var item in v.items)
+            {
+                string preview = item.category == "password" ? "••••••••" :
+                                 item.category == "account" ? (item.username + " / ••••••") :
+                                 item.value;
+                lstItems.Items.Add(string.Format("[{0}] {1}  —  {2}", item.category, item.label, preview));
+            }
+        }
+    }
+
+    class TrayAppContext : ApplicationContext
+    {
+        private const int HOTKEY_ID = 1001;
+        private readonly string vaultFilePath;
+        private readonly NotifyIcon trayIcon;
+        private readonly HiddenHotkeyWindow hotkeyWindow;
+        private readonly System.Windows.Forms.Timer autoLockTimer;
+        private VaultData unlockedVault;
+        private string currentMasterPassword;
+        private DateTime lastActivityUtc = DateTime.UtcNow;
+        private ManagerForm managerForm;
+
+        private class HiddenHotkeyWindow : NativeWindow, IDisposable
+        {
+            private readonly Action onHotkey;
+            public HiddenHotkeyWindow(Action onHotkey)
+            {
+                this.onHotkey = onHotkey;
+                CreateHandle(new CreateParams());
+                // Ctrl + Alt + F (VK_F = 0x46)
+                NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                    NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, 0x46);
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
+                {
+                    onHotkey();
+                }
+                base.WndProc(ref m);
+            }
+
+            public void Dispose()
+            {
+                NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
+                DestroyHandle();
+            }
+        }
+
+        public TrayAppContext()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalFill");
+            Directory.CreateDirectory(dir);
+            vaultFilePath = Path.Combine(dir, "vault.enc.json");
+
+            trayIcon = new NotifyIcon
+            {
+                Icon = Theme.CreateAppIcon(),
+                Text = "LocalFill 本地快填 (Ctrl+Alt+F)",
+                Visible = true
+            };
+            trayIcon.DoubleClick += (s, e) => OpenQuickPicker();
+
+            hotkeyWindow = new HiddenHotkeyWindow(OpenQuickPicker);
+
+            autoLockTimer = new System.Windows.Forms.Timer { Interval = 30000 };
+            autoLockTimer.Tick += (s, e) =>
+            {
+                if (unlockedVault != null && (DateTime.UtcNow - lastActivityUtc).TotalMinutes >= 15)
+                {
+                    LockVault();
+                }
+            };
+            autoLockTimer.Start();
+
+            RebuildTrayMenu();
+            trayIcon.ShowBalloonTip(2500, "LocalFill 已在后台运行", "在任意输入框按 Ctrl + Alt + F 即可快捷填入预设信息", ToolTipIcon.Info);
+        }
+
+        private void RebuildTrayMenu()
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("⚡ 快捷填充 (Ctrl+Alt+F)", null, (s, e) => OpenQuickPicker());
+            menu.Items.Add("📋 管理预设信息", null, (s, e) => OpenManager());
+            menu.Items.Add("🎲 生成强密码并复制", null, (s, e) =>
+            {
+                string pwd = CryptoService.GenerateStrongPassword(16);
+                Clipboard.SetText(pwd);
+                trayIcon.ShowBalloonTip(2000, "LocalFill", "已生成 16 位强密码并复制到剪贴板", ToolTipIcon.Info);
+            });
+            menu.Items.Add(new ToolStripSeparator());
+
+            if (unlockedVault != null)
+            {
+                menu.Items.Add("🔒 立即锁定保险库", null, (s, e) => LockVault());
+            }
+            else
+            {
+                menu.Items.Add("🔓 解锁保险库", null, (s, e) => EnsureUnlocked());
+            }
+
+            var startupItem = new ToolStripMenuItem("🚀 开机自动启动") { Checked = IsStartupEnabled() };
+            startupItem.Click += (s, e) =>
+            {
+                SetStartup(!IsStartupEnabled());
+                RebuildTrayMenu();
+            };
+            menu.Items.Add(startupItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("❌ 退出", null, (s, e) => ExitApp());
+
+            trayIcon.ContextMenuStrip = menu;
+        }
+
+        private bool IsStartupEnabled()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+            {
+                return key != null && key.GetValue("LocalFillDesktop") != null;
+            }
+        }
+
+        private void SetStartup(bool enable)
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+            {
+                if (key == null) return;
+                if (enable)
+                    key.SetValue("LocalFillDesktop", "\"" + Application.ExecutablePath + "\"");
+                else
+                    key.DeleteValue("LocalFillDesktop", false);
+            }
+        }
+
+        private bool EnsureUnlocked()
+        {
+            if (unlockedVault != null)
+            {
+                lastActivityUtc = DateTime.UtcNow;
+                return true;
+            }
+
+            bool isSetup = !File.Exists(vaultFilePath);
+            while (true)
+            {
+                using (var dlg = new PasswordPromptDialog(isSetup))
+                {
+                    if (dlg.ShowDialog() != DialogResult.OK) return false;
+                    try
+                    {
+                        if (isSetup)
+                        {
+                            var v = new VaultData
+                            {
+                                version = 1,
+                                updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                items = new List<VaultItem>()
+                            };
+                            File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(v, dlg.Password), Encoding.UTF8);
+                            unlockedVault = v;
+                            currentMasterPassword = dlg.Password;
+                        }
+                        else
+                        {
+                            string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
+                            unlockedVault = CryptoService.DecryptVault(raw, dlg.Password);
+                            currentMasterPassword = dlg.Password;
+                        }
+                        lastActivityUtc = DateTime.UtcNow;
+                        RebuildTrayMenu();
+                        return true;
+                    }
+                    catch (CryptographicException)
+                    {
+                        MessageBox.Show("主密码错误，请重试。", "LocalFill", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+            }
+        }
+
+        private void SaveVault(VaultData vault)
+        {
+            vault.updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(vault, currentMasterPassword), Encoding.UTF8);
+            unlockedVault = vault;
+            lastActivityUtc = DateTime.UtcNow;
+        }
+
+        private void LockVault()
+        {
+            unlockedVault = null;
+            currentMasterPassword = null;
+            if (managerForm != null && !managerForm.IsDisposed)
+            {
+                managerForm.Hide();
+            }
+            RebuildTrayMenu();
+        }
+
+        private void OpenManager()
+        {
+            if (!EnsureUnlocked()) return;
+            if (managerForm == null || managerForm.IsDisposed)
+            {
+                managerForm = new ManagerForm(() => unlockedVault, SaveVault);
+            }
+            managerForm.RefreshList();
+            managerForm.Show();
+            managerForm.Activate();
+        }
+
+        private void OpenQuickPicker()
+        {
+            IntPtr targetWindow = NativeMethods.GetForegroundWindow();
+            if (!EnsureUnlocked()) return;
+
+            if (unlockedVault.items.Count == 0)
+            {
+                OpenManager();
+                return;
+            }
+
+            using (var picker = new QuickPickerForm(unlockedVault.items))
+            {
+                if (picker.ShowDialog() != DialogResult.OK || picker.SelectedItem == null) return;
+                var item = picker.SelectedItem;
+                string mode = picker.FillMode;
+
+                if (mode == "copy")
+                {
+                    string copyText = item.category == "account" ? (item.password ?? item.username ?? "") : item.value;
+                    Clipboard.SetText(copyText);
+                    trayIcon.ShowBalloonTip(1500, "LocalFill", "已复制到剪贴板：" + item.label, ToolTipIcon.Info);
+                    return;
+                }
+
+                NativeMethods.SetForegroundWindow(targetWindow);
+                Thread.Sleep(120);
+
+                if (item.category == "account")
+                {
+                    if (mode == "username")
+                    {
+                        PasteText(item.username ?? "");
+                    }
+                    else if (mode == "password")
+                    {
+                        PasteText(item.password ?? "");
+                    }
+                    else
+                    {
+                        if (!string.IsNullOrEmpty(item.username))
+                        {
+                            PasteText(item.username);
+                            Thread.Sleep(60);
+                            SendKeys.SendWait("{TAB}");
+                            Thread.Sleep(60);
+                        }
+                        if (!string.IsNullOrEmpty(item.password))
+                        {
+                            PasteText(item.password);
+                        }
+                    }
+                }
+                else
+                {
+                    PasteText(item.value ?? "");
+                }
+            }
+        }
+
+        private static void PasteText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            IDataObject prev = null;
+            try { prev = Clipboard.GetDataObject(); } catch { }
+            Clipboard.SetText(text);
+            SendKeys.SendWait("^v");
+            Thread.Sleep(120);
+            if (prev != null)
+            {
+                try { Clipboard.SetDataObject(prev, true); } catch { }
+            }
+        }
+
+        private void ExitApp()
+        {
+            trayIcon.Visible = false;
+            hotkeyWindow.Dispose();
+            trayIcon.Dispose();
+            Application.Exit();
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            bool createdNew;
+            using (var mutex = new Mutex(true, "LocalFillDesktopSingleInstanceMutex", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    MessageBox.Show("LocalFill 已在系统托盘中运行，按 Ctrl + Alt + F 即可呼出。", "LocalFill", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                NativeMethods.SetProcessDPIAware();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TrayAppContext());
+            }
+        }
+    }
+}
