@@ -24,6 +24,27 @@ import { detectFieldType, rankItemsForField } from '../shared/field-detector.js'
 const CONTEXT_ROOT_ID = 'localfill-root';
 const CONTEXT_LOCKED_ID = 'localfill-locked';
 const CONTEXT_ITEM_PREFIX = 'localfill-item:';
+const NATIVE_HOST_NAME = 'com.localfill.host';
+
+function callNativeHost(payload) {
+  return new Promise((resolve) => {
+    if (!chrome.runtime.sendNativeMessage) {
+      resolve({ available: false });
+      return;
+    }
+    try {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (response) => {
+        if (chrome.runtime.lastError || !response) {
+          resolve({ available: false, error: chrome.runtime.lastError?.message });
+          return;
+        }
+        resolve({ available: true, ...response });
+      });
+    } catch {
+      resolve({ available: false });
+    }
+  });
+}
 
 async function getSettings() {
   const res = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
@@ -59,13 +80,15 @@ async function touchSessionActivity(session) {
   });
 }
 
-async function saveSessionState({ vault, keyJwk, salt, iterations }) {
+async function saveSessionState({ vault, keyJwk, salt, iterations, masterPassword, nativeSync }) {
   await chrome.storage.session.set({
     [SESSION_STATE_KEY]: {
       vault,
-      keyJwk,
-      salt,
-      iterations,
+      keyJwk: keyJwk || null,
+      salt: salt || null,
+      iterations: iterations || PBKDF2_ITERATIONS,
+      masterPassword: masterPassword || null,
+      nativeSync: Boolean(nativeSync),
       lastActivityAt: Date.now()
     }
   });
@@ -77,6 +100,24 @@ async function lockVault() {
 }
 
 async function persistVault(vault, session) {
+  if (session.nativeSync && session.masterPassword) {
+    const res = await callNativeHost({
+      action: 'SAVE',
+      masterPassword: session.masterPassword,
+      vault
+    });
+    if (!res.available || !res.ok) {
+      throw new Error(res.error || 'NATIVE_SAVE_FAILED');
+    }
+    await saveSessionState({
+      vault,
+      masterPassword: session.masterPassword,
+      nativeSync: true
+    });
+    await rebuildContextMenus();
+    return;
+  }
+
   const cryptoKey = await importSessionKey(session.keyJwk);
   const payload = await encryptWithKey(
     vault,
@@ -290,25 +331,41 @@ async function handleMessage(message, sender) {
 
   switch (type) {
     case 'GET_STATUS': {
+      const nativeStatus = await callNativeHost({ action: 'STATUS' });
       const encrypted = await getEncryptedVault();
       const session = await getSessionState();
       const settings = await getSettings();
+      const initialized = nativeStatus.available ? Boolean(nativeStatus.exists) : Boolean(encrypted);
       return {
-        initialized: Boolean(encrypted),
+        initialized,
         unlocked: Boolean(session && session.vault),
         itemCount: session?.vault?.items?.length || 0,
+        nativeSync: nativeStatus.available,
         settings
       };
     }
 
     case 'INITIALIZE_VAULT': {
-      const existing = await getEncryptedVault();
-      if (existing) {
-        throw new Error('ALREADY_INITIALIZED');
-      }
       const masterPassword = String(message.masterPassword || '');
       if (masterPassword.length < 4) {
         throw new Error('PASSWORD_TOO_SHORT');
+      }
+
+      const nativeInit = await callNativeHost({ action: 'INIT', masterPassword });
+      if (nativeInit.available) {
+        if (!nativeInit.ok) throw new Error(nativeInit.error || 'INIT_FAILED');
+        await saveSessionState({
+          vault: nativeInit.vault,
+          masterPassword,
+          nativeSync: true
+        });
+        await rebuildContextMenus();
+        return { initialized: true, unlocked: true, nativeSync: true };
+      }
+
+      const existing = await getEncryptedVault();
+      if (existing) {
+        throw new Error('ALREADY_INITIALIZED');
       }
       const vault = createEmptyVault();
       const { payload, keyJwk } = await encryptVault(vault, masterPassword);
@@ -320,15 +377,27 @@ async function handleMessage(message, sender) {
         iterations: payload.iterations
       });
       await rebuildContextMenus();
-      return { initialized: true, unlocked: true };
+      return { initialized: true, unlocked: true, nativeSync: false };
     }
 
     case 'UNLOCK_VAULT': {
+      const masterPassword = String(message.masterPassword || '');
+      const nativeUnlock = await callNativeHost({ action: 'UNLOCK', masterPassword });
+      if (nativeUnlock.available) {
+        if (!nativeUnlock.ok) throw new Error(nativeUnlock.error || 'INVALID_PASSWORD');
+        await saveSessionState({
+          vault: nativeUnlock.vault,
+          masterPassword,
+          nativeSync: true
+        });
+        await rebuildContextMenus();
+        return { unlocked: true, itemCount: nativeUnlock.vault?.items?.length || 0, nativeSync: true };
+      }
+
       const encrypted = await getEncryptedVault();
       if (!encrypted) {
         throw new Error('NOT_INITIALIZED');
       }
-      const masterPassword = String(message.masterPassword || '');
       const { vault, keyJwk } = await decryptVault(encrypted, masterPassword);
       await saveSessionState({
         vault,
@@ -337,7 +406,7 @@ async function handleMessage(message, sender) {
         iterations: encrypted.iterations
       });
       await rebuildContextMenus();
-      return { unlocked: true, itemCount: vault.items?.length || 0 };
+      return { unlocked: true, itemCount: vault.items?.length || 0, nativeSync: false };
     }
 
     case 'LOCK_VAULT': {
@@ -350,10 +419,27 @@ async function handleMessage(message, sender) {
       if (!session || !session.vault) {
         throw new Error('VAULT_LOCKED');
       }
-      await touchSessionActivity(session);
+      let activeVault = session.vault;
+      if (session.nativeSync && session.masterPassword) {
+        const refreshed = await callNativeHost({
+          action: 'UNLOCK',
+          masterPassword: session.masterPassword
+        });
+        if (refreshed.available && refreshed.ok && refreshed.vault) {
+          activeVault = refreshed.vault;
+          await saveSessionState({
+            vault: activeVault,
+            masterPassword: session.masterPassword,
+            nativeSync: true
+          });
+          await rebuildContextMenus();
+        }
+      } else {
+        await touchSessionActivity(session);
+      }
       const settings = await getSettings();
       return {
-        vault: session.vault,
+        vault: activeVault,
         settings
       };
     }
@@ -379,14 +465,29 @@ async function handleMessage(message, sender) {
     }
 
     case 'CHANGE_MASTER_PASSWORD': {
-      const encrypted = await getEncryptedVault();
-      if (!encrypted) throw new Error('NOT_INITIALIZED');
-
       const oldPassword = String(message.oldPassword || '');
       const newPassword = String(message.newPassword || '');
       if (newPassword.length < 4) {
         throw new Error('PASSWORD_TOO_SHORT');
       }
+      const session = await getSessionState();
+      if (session?.nativeSync) {
+        const res = await callNativeHost({
+          action: 'CHANGE_PASSWORD',
+          oldPassword,
+          newPassword
+        });
+        if (!res.available || !res.ok) throw new Error(res.error || 'INVALID_PASSWORD');
+        await saveSessionState({
+          vault: session.vault,
+          masterPassword: newPassword,
+          nativeSync: true
+        });
+        return { changed: true };
+      }
+
+      const encrypted = await getEncryptedVault();
+      if (!encrypted) throw new Error('NOT_INITIALIZED');
       const { vault } = await decryptVault(encrypted, oldPassword);
       const { payload, keyJwk } = await encryptVault(vault, newPassword);
       await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: payload });

@@ -45,7 +45,9 @@ namespace LocalFillDesktop
         public string value { get; set; }
         public string username { get; set; }
         public string password { get; set; }
+        public string domain { get; set; }
         public string notes { get; set; }
+        public long createdAt { get; set; }
         public long updatedAt { get; set; }
     }
 
@@ -695,6 +697,7 @@ namespace LocalFillDesktop
         private readonly string vaultFilePath;
         private readonly NotifyIcon trayIcon;
         private readonly EventWaitHandle wakeupEvent;
+        private readonly FileSystemWatcher vaultWatcher;
         private readonly System.Windows.Forms.Timer autoLockTimer;
         private VaultData unlockedVault;
         private string currentMasterPassword;
@@ -873,6 +876,33 @@ namespace LocalFillDesktop
 
             RebuildTrayMenu();
             UpdateView();
+
+            vaultWatcher = new FileSystemWatcher(dir, "vault.enc.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+                EnableRaisingEvents = true
+            };
+            vaultWatcher.Changed += (s, e) =>
+            {
+                if (unlockedVault == null || string.IsNullOrEmpty(currentMasterPassword)) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        try
+                        {
+                            if (File.Exists(vaultFilePath) && !string.IsNullOrEmpty(currentMasterPassword))
+                            {
+                                string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
+                                unlockedVault = CryptoService.DecryptVault(raw, currentMasterPassword);
+                                RefreshList();
+                            }
+                        }
+                        catch { }
+                    }));
+                }
+                catch { }
+            };
         }
 
         private void RegisterGlobalHotkey()
@@ -1178,10 +1208,186 @@ namespace LocalFillDesktop
         {
             exiting = true;
             wakeupEvent.Set();
+            if (vaultWatcher != null) vaultWatcher.Dispose();
             NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
             trayIcon.Visible = false;
             trayIcon.Dispose();
             Application.Exit();
+        }
+    }
+
+    static class NativeMessagingHost
+    {
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+
+        public static void Run()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalFill");
+            Directory.CreateDirectory(dir);
+            string vaultFilePath = Path.Combine(dir, "vault.enc.json");
+
+            using (var stdin = Console.OpenStandardInput())
+            using (var stdout = Console.OpenStandardOutput())
+            {
+                byte[] lenBuf = new byte[4];
+                while (ReadExact(stdin, lenBuf, 4) == 4)
+                {
+                    int len = BitConverter.ToInt32(lenBuf, 0);
+                    if (len <= 0 || len > 16 * 1024 * 1024) break;
+
+                    byte[] msgBuf = new byte[len];
+                    if (ReadExact(stdin, msgBuf, len) != len) break;
+
+                    string respJson;
+                    try
+                    {
+                        var req = Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(msgBuf));
+                        respJson = HandleRequest(req, vaultFilePath);
+                    }
+                    catch (Exception ex)
+                    {
+                        respJson = Json.Serialize(new Dictionary<string, object>
+                        {
+                            { "ok", false },
+                            { "error", ex.Message }
+                        });
+                    }
+
+                    byte[] outBytes = Encoding.UTF8.GetBytes(respJson);
+                    byte[] outLen = BitConverter.GetBytes(outBytes.Length);
+                    stdout.Write(outLen, 0, 4);
+                    stdout.Write(outBytes, 0, outBytes.Length);
+                    stdout.Flush();
+                }
+            }
+        }
+
+        private static int ReadExact(Stream s, byte[] buf, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                int r = s.Read(buf, total, count - total);
+                if (r <= 0) break;
+                total += r;
+            }
+            return total;
+        }
+
+        private static string HandleRequest(Dictionary<string, object> req, string vaultFilePath)
+        {
+            string action = req != null && req.ContainsKey("action") ? Convert.ToString(req["action"]) : "";
+            string pwd = req != null && req.ContainsKey("masterPassword") ? Convert.ToString(req["masterPassword"]) : "";
+
+            switch (action)
+            {
+                case "STATUS":
+                    return Json.Serialize(new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "exists", File.Exists(vaultFilePath) }
+                    });
+
+                case "INIT":
+                {
+                    if (File.Exists(vaultFilePath))
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "ALREADY_INITIALIZED" } });
+                    }
+                    if (string.IsNullOrEmpty(pwd) || pwd.Length < 4)
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "PASSWORD_TOO_SHORT" } });
+                    }
+                    var v = new VaultData
+                    {
+                        version = 1,
+                        updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        items = new List<VaultItem>()
+                    };
+                    File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(v, pwd), Encoding.UTF8);
+                    return Json.Serialize(new Dictionary<string, object> { { "ok", true }, { "vault", v } });
+                }
+
+                case "UNLOCK":
+                {
+                    if (!File.Exists(vaultFilePath))
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "NOT_INITIALIZED" } });
+                    }
+                    try
+                    {
+                        string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
+                        var v = CryptoService.DecryptVault(raw, pwd);
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", true }, { "vault", v } });
+                    }
+                    catch (CryptographicException)
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "INVALID_PASSWORD" } });
+                    }
+                }
+
+                case "SAVE":
+                {
+                    string vaultJson = Json.Serialize(req["vault"]);
+                    var v = Json.Deserialize<VaultData>(vaultJson);
+                    if (v.items == null) v.items = new List<VaultItem>();
+                    File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(v, pwd), Encoding.UTF8);
+                    return Json.Serialize(new Dictionary<string, object> { { "ok", true }, { "vault", v } });
+                }
+
+                case "CHANGE_PASSWORD":
+                {
+                    if (!File.Exists(vaultFilePath))
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "NOT_INITIALIZED" } });
+                    }
+                    string oldPwd = Convert.ToString(req["oldPassword"]);
+                    string newPwd = Convert.ToString(req["newPassword"]);
+                    if (string.IsNullOrEmpty(newPwd) || newPwd.Length < 4)
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "PASSWORD_TOO_SHORT" } });
+                    }
+                    try
+                    {
+                        string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
+                        var v = CryptoService.DecryptVault(raw, oldPwd);
+                        File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(v, newPwd), Encoding.UTF8);
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", true } });
+                    }
+                    catch (CryptographicException)
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "INVALID_PASSWORD" } });
+                    }
+                }
+
+                case "EXPORT":
+                {
+                    if (!File.Exists(vaultFilePath))
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "NOT_INITIALIZED" } });
+                    }
+                    string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
+                    return Json.Serialize(new Dictionary<string, object> { { "ok", true }, { "raw", raw } });
+                }
+
+                case "IMPORT":
+                {
+                    string raw = Convert.ToString(req["raw"]);
+                    try
+                    {
+                        var v = CryptoService.DecryptVault(raw, pwd);
+                        File.WriteAllText(vaultFilePath, raw, Encoding.UTF8);
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", true }, { "vault", v } });
+                    }
+                    catch (CryptographicException)
+                    {
+                        return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "INVALID_PASSWORD" } });
+                    }
+                }
+
+                default:
+                    return Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "UNKNOWN_ACTION" } });
+            }
         }
     }
 
@@ -1190,6 +1396,10 @@ namespace LocalFillDesktop
         [STAThread]
         static void Main()
         {
+#if NATIVE_HOST_ONLY
+            NativeMessagingHost.Run();
+            return;
+#else
             bool createdNew;
             using (var mutex = new Mutex(true, "LocalFillDesktopSingleInstanceMutex", out createdNew))
             using (var wakeupEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "LocalFillDesktopWakeupEvent"))
@@ -1204,6 +1414,7 @@ namespace LocalFillDesktop
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new MainForm(wakeupEvent));
             }
+#endif
         }
     }
 }

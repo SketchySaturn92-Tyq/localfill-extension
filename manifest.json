@@ -3,11 +3,13 @@
   "name": "LocalFill 本地快填",
   "version": "1.0.0",
   "description": "纯本地加密存储的快捷表单填充插件，一键填入常用手机号、邮箱、账号与密码，零联网、零云端同步。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA60BK3aIjjwZV0jCo/63ZEL4C8GWwEElFPpVJYEQzCeU5mUoBSDHmufdLR0Y3ZuKpd8k1m5VJ2u7X8BmKoX+4axIXBvXbcGTNlrqs3R/RktUxK1+BkfMqejlpNh+2k3E/nvHSgAd1qAJ+jpjJwGnzBrnX6WCpLaVRLUGNFDKjj22Q7QTGBDkvQyPKByPmGTaFk4qjoumFjFdvNvix3pCF9vzaG5Q3DmNu2KyTUKKFFcgXBXaaL5cDDlm1bxREQ3iZ9mm+A+ZVCJlmep6k5wdyY8xI357/S7AANmo5jVw65sNwJGwnwSNPD8YDiauIj3wPUynWxLmNeSa1+Q8tJbavcwIDAQAB",
   "permissions": [
     "storage",
     "contextMenus",
     "alarms",
-    "activeTab"
+    "activeTab",
+    "nativeMessaging"
   ],
   "background": {
     "service_worker": "src/background/service-worker.js",
