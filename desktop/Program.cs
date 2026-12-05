@@ -253,21 +253,16 @@ namespace LocalFillDesktop
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var brush = new LinearGradientBrush(new Rectangle(0, 0, 32, 32),
-                    Color.FromArgb(79, 70, 229), Color.FromArgb(55, 48, 163), 45f))
-                using (var path = RoundedRect(new Rectangle(1, 1, 30, 30), 7))
-                {
-                    g.FillPath(brush, path);
-                }
+                g.Clear(Color.Transparent);
 
-                // Gold lightning bolt
+                // Pure gold lightning bolt
                 var bolt = new Point[]
                 {
-                    new Point(18, 5),
-                    new Point(9, 17),
+                    new Point(18, 2),
+                    new Point(8, 17),
                     new Point(15, 17),
-                    new Point(13, 27),
-                    new Point(23, 14),
+                    new Point(12, 30),
+                    new Point(24, 14),
                     new Point(17, 14)
                 };
                 using (var boltBrush = new SolidBrush(Color.FromArgb(250, 204, 21)))
@@ -1036,7 +1031,7 @@ namespace LocalFillDesktop
             menu.Items.Add("📋 打开管理界面", null, (s, e) => ShowAndActivate());
             menu.Items.Add("🎲 生成强密码并复制", null, (s, e) =>
             {
-                Clipboard.SetText(CryptoService.GenerateStrongPassword(16));
+                SafeSetClipboard(CryptoService.GenerateStrongPassword(16));
                 trayIcon.ShowBalloonTip(2000, "LocalFill", "已生成 16 位强密码并复制到剪贴板", ToolTipIcon.Info);
             });
             menu.Items.Add(new ToolStripSeparator());
@@ -1094,13 +1089,13 @@ namespace LocalFillDesktop
                 if (mode == "copy")
                 {
                     string copyText = item.category == "account" ? (item.password ?? item.username ?? "") : item.value;
-                    Clipboard.SetText(copyText);
+                    SafeSetClipboard(copyText);
                     trayIcon.ShowBalloonTip(1500, "LocalFill", "已复制到剪贴板：" + item.label, ToolTipIcon.Info);
                     return;
                 }
 
                 NativeMethods.SetForegroundWindow(targetWindow);
-                Thread.Sleep(120);
+                Thread.Sleep(180);
 
                 if (item.category == "account")
                 {
@@ -1125,17 +1120,57 @@ namespace LocalFillDesktop
             }
         }
 
+        private static bool SafeSetClipboard(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            try
+            {
+                Clipboard.SetDataObject(text, true, 10, 40);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string EscapeForSendKeys(string text)
+        {
+            var sb = new StringBuilder(text.Length * 2);
+            foreach (char ch in text)
+            {
+                if (ch == '+' || ch == '^' || ch == '%' || ch == '~' || ch == '(' || ch == ')' || ch == '{' || ch == '}' || ch == '[' || ch == ']')
+                {
+                    sb.Append('{').Append(ch).Append('}');
+                }
+                else
+                {
+                    sb.Append(ch);
+                }
+            }
+            return sb.ToString();
+        }
+
         private static void PasteText(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
             IDataObject prev = null;
             try { prev = Clipboard.GetDataObject(); } catch { }
-            Clipboard.SetText(text);
-            SendKeys.SendWait("^v");
-            Thread.Sleep(120);
-            if (prev != null)
+
+            if (SafeSetClipboard(text))
             {
-                try { Clipboard.SetDataObject(prev, true); } catch { }
+                Thread.Sleep(40);
+                SendKeys.SendWait("^v");
+                Thread.Sleep(140);
+                if (prev != null)
+                {
+                    try { Clipboard.SetDataObject(prev, true, 3, 30); } catch { }
+                }
+            }
+            else
+            {
+                // Fallback when clipboard is locked by another application
+                SendKeys.SendWait(EscapeForSendKeys(text));
             }
         }
 
