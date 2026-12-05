@@ -560,6 +560,36 @@
       }
       if (activeInput === target) {
         positionTrigger();
+        if (res.ok && res.data && res.data.unlocked && res.data.suggestions && res.data.suggestions.length > 0) {
+          openSuggestionsPopover();
+        }
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      const target = e.target;
+      if (target === activeInput && isEligibleField(target) && !popoverOpen) {
+        sendRuntimeMessage({
+          type: 'GET_SUGGESTIONS',
+          hostname: location.hostname,
+          fieldMeta: extractFieldMeta(target)
+        }).then((res) => {
+          if (
+            activeInput === target &&
+            res.ok &&
+            res.data &&
+            res.data.showInlineTrigger !== false &&
+            res.data.unlocked &&
+            res.data.suggestions &&
+            res.data.suggestions.length > 0
+          ) {
+            openSuggestionsPopover();
+          }
+        });
       }
     },
     true
