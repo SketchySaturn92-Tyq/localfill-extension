@@ -406,7 +406,7 @@ namespace LocalFillDesktop
         private readonly Panel pnlAccount;
         public VaultItem ResultItem { get; private set; }
 
-        public ItemEditorDialog(VaultItem existing = null, string defaultCategory = "phone")
+        public ItemEditorDialog(VaultItem existing = null, string defaultCategory = "phone", List<VaultItem> existingItems = null)
         {
             Text = existing == null ? "新增预设信息" : "编辑预设信息";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -519,6 +519,28 @@ namespace LocalFillDesktop
                     label = cat == "account"
                         ? (!string.IsNullOrEmpty(txtUser.Text.Trim()) ? txtUser.Text.Trim() : "账号套装")
                         : txtValue.Text.Trim();
+                }
+
+                string valTrim = cat == "account" ? "" : (cat == "password" ? txtValue.Text : txtValue.Text.Trim());
+                string userTrim = cat == "account" ? txtUser.Text.Trim() : "";
+                string passVal = cat == "account" ? txtPass.Text : "";
+                string currentId = existing != null ? existing.id : null;
+
+                if (existingItems != null)
+                {
+                    foreach (var item in existingItems)
+                    {
+                        if (!string.IsNullOrEmpty(currentId) && item.id == currentId) continue;
+                        if (item.category != cat) continue;
+                        bool isDup = cat == "account"
+                            ? ((item.username ?? "") == userTrim && (item.password ?? "") == passVal)
+                            : ((item.value ?? "") == valTrim);
+                        if (isDup)
+                        {
+                            MessageBox.Show("该内容已经被存入，无需重复添加！", "重复提醒", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                    }
                 }
 
                 ResultItem = new VaultItem
@@ -909,7 +931,7 @@ namespace LocalFillDesktop
             btnAdd.Click += (s, e) =>
             {
                 string defCat = activeCategory != "all" ? activeCategory : "phone";
-                using (var dlg = new ItemEditorDialog(null, defCat))
+                using (var dlg = new ItemEditorDialog(null, defCat, unlockedVault.items))
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
@@ -926,7 +948,7 @@ namespace LocalFillDesktop
                 var target = visibleItems[idx];
                 int realIdx = unlockedVault.items.IndexOf(target);
                 if (realIdx < 0) return;
-                using (var dlg = new ItemEditorDialog(target))
+                using (var dlg = new ItemEditorDialog(target, target.category, unlockedVault.items))
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {

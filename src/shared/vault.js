@@ -91,6 +91,22 @@ export function createItem(data) {
 }
 
 /**
+ * Find an existing item with identical content in the same category (excluding same id on edit).
+ */
+export function findDuplicateItem(vault, candidate) {
+  const items = Array.isArray(vault?.items) ? vault.items : [];
+  return items.find((item) => {
+    if (candidate.id && item.id === candidate.id) return false;
+    if (item.category !== candidate.category) return false;
+    if (candidate.category === 'account') {
+      return (item.username || '') === (candidate.username || '') &&
+        (item.password || '') === (candidate.password || '');
+    }
+    return (item.value || '') === (candidate.value || '');
+  }) || null;
+}
+
+/**
  * Add or update an item inside a vault copy, returning the updated vault.
  */
 export function upsertItem(vault, data) {
@@ -109,6 +125,10 @@ export function upsertItem(vault, data) {
     });
   } else {
     nextItem = createItem(data);
+  }
+
+  if (findDuplicateItem(base, nextItem)) {
+    throw new Error('DUPLICATE_ITEM');
   }
 
   const items = [...base.items];

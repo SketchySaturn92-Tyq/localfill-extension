@@ -44,6 +44,19 @@ test('upsertItem and deleteItem manage vault items cleanly', () => {
   assert.equal(vault.items[0].label, '');
   vault = upsertItem(vault, { category: 'email', value: 'user@example.com' });
   assert.equal(vault.items[0].label, 'user@example.com');
+
+  // Duplicate detection rejects identical content, allows editing self
+  assert.throws(
+    () => upsertItem(vault, { category: 'password', value: 'MyStrongPass!99' }),
+    { message: 'DUPLICATE_ITEM' }
+  );
+  assert.throws(
+    () => upsertItem(vault, { category: 'email', value: 'user@example.com', label: '工作邮箱' }),
+    { message: 'DUPLICATE_ITEM' }
+  );
+  const emailId = vault.items[0].id;
+  vault = upsertItem(vault, { id: emailId, category: 'email', value: 'user@example.com', label: '工作邮箱' });
+  assert.equal(vault.items[0].label, '工作邮箱');
 });
 
 test('validateEncryptedBackup accepts valid payloads and rejects malformed ones', () => {

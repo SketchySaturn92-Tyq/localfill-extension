@@ -9,6 +9,7 @@ const ERROR_TEXT = {
   LABEL_REQUIRED: '请输入名称标签',
   VALUE_REQUIRED: '请输入需要保存的内容',
   ACCOUNT_CREDENTIALS_REQUIRED: '请至少填写账号或密码',
+  DUPLICATE_ITEM: '该内容已经被存入，无需重复添加',
   INVALID_BACKUP_FORMAT: '备份文件格式无效，请选择 LocalFill 导出的 .json 文件',
   VAULT_LOCKED: '保险库已锁定，请重新解锁'
 };
