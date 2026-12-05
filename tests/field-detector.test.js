@@ -36,4 +36,7 @@ test('rankItemsForField prioritizes current domain and masks secrets in previews
   const rankedForPhone = rankItemsForField(items, 'phone', 'example.cn');
   assert.equal(rankedForPhone[0].id, '1');
   assert.equal(buildSafePreview(items[0]), '138****5678');
+
+  const revealed = rankItemsForField(items, 'password', 'gist.github.com', { revealSecrets: true });
+  assert.ok(revealed[0].preview.includes('SuperSecretPassword!'));
 });

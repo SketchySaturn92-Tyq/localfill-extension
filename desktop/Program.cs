@@ -495,12 +495,6 @@ namespace LocalFillDesktop
 
             btnSave.Click += (s, e) =>
             {
-                string label = txtLabel.Text.Trim();
-                if (string.IsNullOrEmpty(label))
-                {
-                    MessageBox.Show("请填写名称标签", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
                 string[] map = { "phone", "email", "account", "password", "custom" };
                 string cat = map[cmbCat.SelectedIndex];
                 if (cat == "account")
@@ -515,6 +509,14 @@ namespace LocalFillDesktop
                 {
                     MessageBox.Show("请填写内容值", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
+                }
+
+                string label = txtLabel.Text.Trim();
+                if (string.IsNullOrEmpty(label))
+                {
+                    if (cat == "password") label = "常用密码";
+                    else if (cat == "account") label = !string.IsNullOrEmpty(txtUser.Text.Trim()) ? txtUser.Text.Trim() : "账号套装";
+                    else label = txtValue.Text.Trim();
                 }
 
                 ResultItem = new VaultItem

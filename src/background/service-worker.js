@@ -62,10 +62,13 @@ async function getSessionState() {
   if (!session) return null;
 
   const settings = await getSettings();
-  const timeoutMs = Math.max(1, Number(settings.autoLockMinutes) || 15) * 60_000;
-  if (Date.now() - (session.lastActivityAt || 0) > timeoutMs) {
-    await lockVault();
-    return null;
+  const autoLockMin = Number(settings.autoLockMinutes);
+  if (autoLockMin > 0) {
+    const timeoutMs = autoLockMin * 60_000;
+    if (Date.now() - (session.lastActivityAt || 0) > timeoutMs) {
+      await lockVault();
+      return null;
+    }
   }
   return session;
 }
@@ -292,7 +295,8 @@ async function handleMessage(message, sender) {
     const suggestions = rankItemsForField(
       session.vault.items || [],
       fieldType,
-      message.hostname || ''
+      message.hostname || '',
+      { revealSecrets: true }
     );
 
     return {
@@ -506,7 +510,7 @@ async function handleMessage(message, sender) {
         ...current,
         ...message.settings
       };
-      next.autoLockMinutes = Math.max(1, Math.min(120, Number(next.autoLockMinutes) || 15));
+      next.autoLockMinutes = Math.max(0, Math.min(120, Number(next.autoLockMinutes) || 0));
       next.autoClearClipboardSeconds = Math.max(0, Math.min(120, Number(next.autoClearClipboardSeconds) || 0));
       next.showInlineTrigger = Boolean(next.showInlineTrigger);
       await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });

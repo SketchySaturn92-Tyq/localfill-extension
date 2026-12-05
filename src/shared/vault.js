@@ -41,19 +41,18 @@ function generateId() {
 export function createItem(data) {
   const category = ITEM_CATEGORIES[data?.category] ? data.category : 'custom';
   const now = Date.now();
-  const label = String(data?.label || '').trim();
-  if (!label) {
-    throw new Error('LABEL_REQUIRED');
-  }
-
   const domain = normalizeDomain(data?.domain || '');
   const notes = String(data?.notes || '').trim();
+  let label = String(data?.label || '').trim();
 
   if (category === 'account') {
     const username = String(data?.username || '').trim();
     const password = String(data?.password || '');
     if (!username && !password) {
       throw new Error('ACCOUNT_CREDENTIALS_REQUIRED');
+    }
+    if (!label) {
+      label = username || domain || ITEM_CATEGORIES.account.label;
     }
     return {
       id: data?.id || generateId(),
@@ -73,11 +72,19 @@ export function createItem(data) {
   if (!value.trim()) {
     throw new Error('VALUE_REQUIRED');
   }
+  const cleanValue = category === 'password' ? value : value.trim();
+  if (!label) {
+    if (category === 'password') {
+      label = domain ? `${domain} 密码` : '常用密码';
+    } else {
+      label = cleanValue.length > 24 ? `${cleanValue.slice(0, 24)}…` : cleanValue;
+    }
+  }
   return {
     id: data?.id || generateId(),
     category,
     label,
-    value: category === 'password' ? value : value.trim(),
+    value: cleanValue,
     username: '',
     password: '',
     domain,

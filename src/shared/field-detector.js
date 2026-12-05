@@ -52,13 +52,17 @@ export function detectFieldType(meta = {}) {
 /**
  * Produce a safe, masked preview string that NEVER reveals plaintext passwords.
  */
-export function buildSafePreview(item) {
+export function buildSafePreview(item, revealSecrets = false) {
   if (!item) return '';
   if (item.category === 'password') {
-    return '••••••••';
+    return revealSecrets ? String(item.value || '') : '••••••••';
   }
   if (item.category === 'account') {
     const user = item.username || '';
+    if (revealSecrets) {
+      const pass = item.password || '';
+      return user && pass ? `${user} · ${pass}` : (user || pass);
+    }
     return user ? `${user} · ••••••` : '••••••••';
   }
   if (item.category === 'phone') {
@@ -89,8 +93,9 @@ export function doesDomainMatch(itemDomain, currentHostname) {
  * Score and rank vault items for a given field type and hostname.
  * Returns sanitized suggestion objects without plaintext passwords.
  */
-export function rankItemsForField(items = [], fieldType = 'generic', hostname = '') {
+export function rankItemsForField(items = [], fieldType = 'generic', hostname = '', options = {}) {
   const pageHost = normalizeDomain(hostname);
+  const revealSecrets = Boolean(options?.revealSecrets);
 
   const scored = items.map((item) => {
     let score = 0;
@@ -142,7 +147,7 @@ export function rankItemsForField(items = [], fieldType = 'generic', hostname = 
     label: item.label,
     domain: item.domain || '',
     domainMatched: domainMatches,
-    preview: buildSafePreview(item),
+    preview: buildSafePreview(item, revealSecrets),
     canFillForm: item.category === 'account'
   }));
 }

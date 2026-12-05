@@ -408,7 +408,7 @@ function refreshGeneratedPassword() {
 }
 
 function syncSettingsUI() {
-  document.getElementById('setting-autolock').value = String(state.settings.autoLockMinutes || 15);
+  document.getElementById('setting-autolock').value = String(state.settings.autoLockMinutes ?? 15);
   document.getElementById('setting-clipboard').value = String(state.settings.autoClearClipboardSeconds ?? 20);
   document.getElementById('setting-inline-trigger').checked = state.settings.showInlineTrigger !== false;
 }
@@ -501,7 +501,10 @@ document.getElementById('category-tabs').addEventListener('click', (e) => {
   renderVaultList();
 });
 
-document.getElementById('btn-add-item').addEventListener('click', () => openEditor());
+document.getElementById('btn-add-item').addEventListener('click', () => {
+  const defaultCat = state.currentCategory !== 'all' ? state.currentCategory : 'phone';
+  openEditor(null, defaultCat);
+});
 document.getElementById('btn-editor-back').addEventListener('click', () => showView('vault'));
 document.getElementById('btn-editor-cancel').addEventListener('click', () => showView('vault'));
 document.getElementById('edit-category').addEventListener('change', updateEditorCategoryUI);

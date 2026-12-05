@@ -105,8 +105,8 @@
           </select>
         </label>
         <label class="field">
-          <span>名称标签（方便辨识）</span>
-          <input id="edit-label" type="text" placeholder="例如：主力手机号 / GitHub 账号 / 常用注册密码" required />
+          <span>名称标签（可选，留空将自动命名）</span>
+          <input id="edit-label" type="text" placeholder="例如：主力手机号 / GitHub 账号（可留空）" />
         </label>
 
         <div id="single-value-group">
@@ -195,6 +195,7 @@
           <label class="field">
             <span>无操作自动锁定时间</span>
             <select id="setting-autolock">
+              <option value="0">永不自动锁定（当前会话常驻）</option>
               <option value="5">5 分钟</option>
               <option value="15">15 分钟</option>
               <option value="30">30 分钟</option>
