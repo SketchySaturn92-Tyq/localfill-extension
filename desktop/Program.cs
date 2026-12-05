@@ -694,37 +694,89 @@ namespace LocalFillDesktop
         }
     }
 
-    class ManagerForm : Form
+    class MainForm : Form
     {
+        private const int HOTKEY_ID = 1001;
+        private readonly string vaultFilePath;
+        private readonly NotifyIcon trayIcon;
+        private readonly EventWaitHandle wakeupEvent;
+        private readonly System.Windows.Forms.Timer autoLockTimer;
+        private VaultData unlockedVault;
+        private string currentMasterPassword;
+        private DateTime lastActivityUtc = DateTime.UtcNow;
+        private string activeHotkeyText;
+        private volatile bool exiting;
+
+        private readonly Panel pnlAuth;
+        private readonly Label lblAuthTitle;
+        private readonly Label lblAuthDesc;
+        private readonly TextBox txtAuthPwd;
+        private readonly Label lblAuthConfirm;
+        private readonly TextBox txtAuthConfirm;
+        private readonly Label lblAuthError;
+        private readonly Button btnAuthSubmit;
+
+        private readonly Panel pnlVault;
         private readonly ListBox lstItems;
-        private readonly Func<VaultData> getVault;
-        private readonly Action<VaultData> saveVault;
 
-        public ManagerForm(Func<VaultData> getVault, Action<VaultData> saveVault, string activeHotkeyText)
+        public MainForm(EventWaitHandle wakeupEvent)
         {
-            this.getVault = getVault;
-            this.saveVault = saveVault;
+            this.wakeupEvent = wakeupEvent;
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalFill");
+            Directory.CreateDirectory(dir);
+            vaultFilePath = Path.Combine(dir, "vault.enc.json");
 
-            Text = "LocalFill 桌面版 - 预设信息管理";
-            Size = new Size(490, 430);
+            Text = "LocalFill 本地快填";
+            ClientSize = new Size(480, 410);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Bg;
             Font = Theme.UIFont;
             Icon = Theme.CreateAppIcon();
+            ShowInTaskbar = true;
 
+            // Force handle creation immediately so RegisterHotKey & BeginInvoke always work
+            IntPtr _ = this.Handle;
+            RegisterGlobalHotkey();
+
+            // Auth Panel (Setup / Unlock)
+            pnlAuth = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28), Visible = false };
+            lblAuthTitle = new Label { Font = Theme.TitleFont, ForeColor = Theme.Text, Location = new Point(32, 32), AutoSize = true };
+            lblAuthDesc = new Label { ForeColor = Theme.Muted, Location = new Point(32, 62), Size = new Size(416, 36) };
+            var lblPwd = new Label { Text = "主密码（至少 4 位）：", Location = new Point(32, 108), AutoSize = true };
+            txtAuthPwd = new TextBox { Location = new Point(32, 132), Width = 416, UseSystemPasswordChar = true };
+            lblAuthConfirm = new Label { Text = "确认主密码：", Location = new Point(32, 170), AutoSize = true };
+            txtAuthConfirm = new TextBox { Location = new Point(32, 194), Width = 416, UseSystemPasswordChar = true };
+            lblAuthError = new Label { ForeColor = Color.FromArgb(220, 38, 38), Location = new Point(32, 232), Size = new Size(416, 22) };
+            btnAuthSubmit = new Button
+            {
+                BackColor = Theme.Primary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Location = new Point(32, 264),
+                Size = new Size(416, 38)
+            };
+            btnAuthSubmit.FlatAppearance.BorderSize = 0;
+            btnAuthSubmit.Click += OnAuthSubmit;
+            txtAuthPwd.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { OnAuthSubmit(s, e); e.SuppressKeyPress = true; } };
+            txtAuthConfirm.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { OnAuthSubmit(s, e); e.SuppressKeyPress = true; } };
+            pnlAuth.Controls.AddRange(new Control[] { lblAuthTitle, lblAuthDesc, lblPwd, txtAuthPwd, lblAuthConfirm, txtAuthConfirm, lblAuthError, btnAuthSubmit });
+
+            // Vault Panel
+            pnlVault = new Panel { Dock = DockStyle.Fill, Visible = false };
             var lblHint = new Label
             {
-                Text = string.Format("全局快捷填充热键：{0}（在任意软件输入框按下即可呼出）", activeHotkeyText),
+                Text = string.Format("⚡ 全局快捷填充：{0}（在任意软件输入框按下即可呼出）", activeHotkeyText),
                 ForeColor = Theme.Primary,
                 Font = Theme.BoldFont,
-                Location = new Point(16, 12),
+                Location = new Point(16, 14),
                 AutoSize = true
             };
-
             lstItems = new ListBox
             {
-                Location = new Point(16, 40),
-                Size = new Size(432, 275),
+                Location = new Point(16, 44),
+                Size = new Size(448, 298),
                 IntegralHeight = false
             };
 
@@ -734,14 +786,14 @@ namespace LocalFillDesktop
                 BackColor = Theme.Primary,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Location = new Point(16, 330),
-                Size = new Size(100, 34)
+                Location = new Point(16, 356),
+                Size = new Size(94, 34)
             };
             btnAdd.FlatAppearance.BorderSize = 0;
-
-            var btnEdit = new Button { Text = "编辑", Location = new Point(124, 330), Size = new Size(76, 34) };
-            var btnDelete = new Button { Text = "删除", Location = new Point(208, 330), Size = new Size(76, 34) };
-            var btnClose = new Button { Text = "隐藏到托盘", Location = new Point(348, 330), Size = new Size(100, 34) };
+            var btnEdit = new Button { Text = "编辑", Location = new Point(118, 356), Size = new Size(64, 34) };
+            var btnDelete = new Button { Text = "删除", Location = new Point(190, 356), Size = new Size(64, 34) };
+            var btnLock = new Button { Text = "🔒 锁定", Location = new Point(262, 356), Size = new Size(76, 34) };
+            var btnHide = new Button { Text = "隐藏到托盘", Location = new Point(364, 356), Size = new Size(100, 34) };
 
             btnAdd.Click += (s, e) =>
             {
@@ -749,149 +801,48 @@ namespace LocalFillDesktop
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
-                        var v = getVault();
-                        v.items.Insert(0, dlg.ResultItem);
-                        saveVault(v);
+                        unlockedVault.items.Insert(0, dlg.ResultItem);
+                        SaveVault(unlockedVault);
                         RefreshList();
                     }
                 }
             };
-
             btnEdit.Click += (s, e) =>
             {
-                var v = getVault();
                 int idx = lstItems.SelectedIndex;
-                if (idx < 0 || idx >= v.items.Count) return;
-                using (var dlg = new ItemEditorDialog(v.items[idx]))
+                if (idx < 0 || idx >= unlockedVault.items.Count) return;
+                using (var dlg = new ItemEditorDialog(unlockedVault.items[idx]))
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
-                        v.items[idx] = dlg.ResultItem;
-                        saveVault(v);
+                        unlockedVault.items[idx] = dlg.ResultItem;
+                        SaveVault(unlockedVault);
                         RefreshList();
                     }
                 }
             };
-
             btnDelete.Click += (s, e) =>
             {
-                var v = getVault();
                 int idx = lstItems.SelectedIndex;
-                if (idx < 0 || idx >= v.items.Count) return;
-                v.items.RemoveAt(idx);
-                saveVault(v);
+                if (idx < 0 || idx >= unlockedVault.items.Count) return;
+                unlockedVault.items.RemoveAt(idx);
+                SaveVault(unlockedVault);
                 RefreshList();
             };
+            btnLock.Click += (s, e) => LockVault();
+            btnHide.Click += (s, e) => HideToTray();
 
-            btnClose.Click += (s, e) => Hide();
-            FormClosing += (s, e) =>
-            {
-                if (e.CloseReason == CloseReason.UserClosing)
-                {
-                    e.Cancel = true;
-                    Hide();
-                }
-            };
-
-            Controls.AddRange(new Control[] { lblHint, lstItems, btnAdd, btnEdit, btnDelete, btnClose });
-            RefreshList();
-        }
-
-        public void RefreshList()
-        {
-            lstItems.Items.Clear();
-            var v = getVault();
-            foreach (var item in v.items)
-            {
-                string preview = item.category == "password" ? "••••••••" :
-                                 item.category == "account" ? (item.username + " / ••••••") :
-                                 item.value;
-                lstItems.Items.Add(string.Format("[{0}] {1}  —  {2}", item.category, item.label, preview));
-            }
-        }
-    }
-
-    class TrayAppContext : ApplicationContext
-    {
-        private const int HOTKEY_ID = 1001;
-        private readonly string vaultFilePath;
-        private readonly NotifyIcon trayIcon;
-        private readonly HiddenHotkeyWindow hotkeyWindow;
-        private readonly Control uiMarshaler;
-        private readonly EventWaitHandle wakeupEvent;
-        private readonly System.Windows.Forms.Timer autoLockTimer;
-        private VaultData unlockedVault;
-        private string currentMasterPassword;
-        private DateTime lastActivityUtc = DateTime.UtcNow;
-        private ManagerForm managerForm;
-        private PasswordPromptDialog activePrompt;
-        private volatile bool exiting;
-
-        private class HiddenHotkeyWindow : NativeWindow, IDisposable
-        {
-            private readonly Action onHotkey;
-            public string ActiveHotkeyText { get; private set; }
-
-            public HiddenHotkeyWindow(Action onHotkey)
-            {
-                this.onHotkey = onHotkey;
-                CreateHandle(new CreateParams());
-                if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
-                    NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, 0x46))
-                {
-                    ActiveHotkeyText = "Ctrl + Alt + F";
-                }
-                else if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
-                    NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, 0x4C))
-                {
-                    ActiveHotkeyText = "Ctrl + Shift + L";
-                }
-                else if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
-                    NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, 0x46))
-                {
-                    ActiveHotkeyText = "Alt + Shift + F";
-                }
-                else
-                {
-                    ActiveHotkeyText = "热键被占用（请点击托盘图标）";
-                }
-            }
-
-            protected override void WndProc(ref Message m)
-            {
-                if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
-                {
-                    onHotkey();
-                }
-                base.WndProc(ref m);
-            }
-
-            public void Dispose()
-            {
-                NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
-                DestroyHandle();
-            }
-        }
-
-        public TrayAppContext(EventWaitHandle wakeupEvent)
-        {
-            this.wakeupEvent = wakeupEvent;
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalFill");
-            Directory.CreateDirectory(dir);
-            vaultFilePath = Path.Combine(dir, "vault.enc.json");
-
-            uiMarshaler = new Control();
-            IntPtr marshalerHandle = uiMarshaler.Handle;
-
-            hotkeyWindow = new HiddenHotkeyWindow(OpenQuickPicker);
+            pnlVault.Controls.AddRange(new Control[] { lblHint, lstItems, btnAdd, btnEdit, btnDelete, btnLock, btnHide });
+            Controls.Add(pnlAuth);
+            Controls.Add(pnlVault);
 
             trayIcon = new NotifyIcon
             {
                 Icon = Theme.CreateAppIcon(),
-                Text = "LocalFill 本地快填 (" + hotkeyWindow.ActiveHotkeyText + ")",
+                Text = "LocalFill 本地快填 (" + activeHotkeyText + ")",
                 Visible = true
             };
-            trayIcon.DoubleClick += (s, e) => OpenManager();
+            trayIcon.DoubleClick += (s, e) => ShowAndActivate();
 
             autoLockTimer = new System.Windows.Forms.Timer { Interval = 30000 };
             autoLockTimer.Tick += (s, e) =>
@@ -903,16 +854,22 @@ namespace LocalFillDesktop
             };
             autoLockTimer.Start();
 
+            FormClosing += (s, e) =>
+            {
+                if (!exiting && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    HideToTray();
+                }
+            };
+
             var wakeThread = new Thread(() =>
             {
                 while (!exiting)
                 {
                     if (this.wakeupEvent.WaitOne(1000) && !exiting)
                     {
-                        try
-                        {
-                            uiMarshaler.BeginInvoke((Action)(() => OpenManager()));
-                        }
+                        try { BeginInvoke((Action)(() => ShowAndActivate())); }
                         catch { }
                     }
                 }
@@ -920,52 +877,178 @@ namespace LocalFillDesktop
             wakeThread.Start();
 
             RebuildTrayMenu();
+            UpdateView();
+        }
 
-            var startupTimer = new System.Windows.Forms.Timer { Interval = 150 };
-            startupTimer.Tick += (s, e) =>
+        private void RegisterGlobalHotkey()
+        {
+            if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, 0x46))
             {
-                startupTimer.Stop();
-                startupTimer.Dispose();
-                trayIcon.Visible = true;
-                trayIcon.ShowBalloonTip(2500, "LocalFill 已在后台运行",
-                    "快捷键：" + hotkeyWindow.ActiveHotkeyText + "（双击桌面图标可随时打开设置）", ToolTipIcon.Info);
-                OpenManager();
-            };
-            startupTimer.Start();
+                activeHotkeyText = "Ctrl + Alt + F";
+            }
+            else if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, 0x4C))
+            {
+                activeHotkeyText = "Ctrl + Shift + L";
+            }
+            else if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, 0x46))
+            {
+                activeHotkeyText = "Alt + Shift + F";
+            }
+            else
+            {
+                activeHotkeyText = "热键被占用";
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
+            {
+                OpenQuickPicker();
+            }
+            base.WndProc(ref m);
+        }
+
+        private void UpdateView()
+        {
+            if (unlockedVault != null)
+            {
+                pnlAuth.Visible = false;
+                pnlVault.Visible = true;
+                RefreshList();
+                return;
+            }
+
+            bool isSetup = !File.Exists(vaultFilePath);
+            pnlVault.Visible = false;
+            pnlAuth.Visible = true;
+            lblAuthTitle.Text = isSetup ? "欢迎使用 LocalFill 本地快填" : "🔒 保险库已锁定";
+            lblAuthDesc.Text = isSetup
+                ? "所有手机号、邮箱、账号与密码均通过 PBKDF2 + AES-256 纯本地加密存储，不联网。"
+                : "请输入主密码解锁本地保险库，解锁后可在任意软件中使用快捷键填充。";
+            lblAuthConfirm.Visible = isSetup;
+            txtAuthConfirm.Visible = isSetup;
+            btnAuthSubmit.Text = isSetup ? "创建本地加密保险库" : "解锁保险库";
+            lblAuthError.Text = "";
+            txtAuthPwd.Text = "";
+            txtAuthConfirm.Text = "";
+        }
+
+        private void OnAuthSubmit(object sender, EventArgs e)
+        {
+            bool isSetup = !File.Exists(vaultFilePath);
+            string pwd = txtAuthPwd.Text;
+            if (string.IsNullOrEmpty(pwd) || pwd.Length < 4)
+            {
+                lblAuthError.Text = "主密码至少需要 4 位字符";
+                return;
+            }
+
+            if (isSetup)
+            {
+                if (pwd != txtAuthConfirm.Text)
+                {
+                    lblAuthError.Text = "两次输入的主密码不一致";
+                    return;
+                }
+                var v = new VaultData
+                {
+                    version = 1,
+                    updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    items = new List<VaultItem>()
+                };
+                File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(v, pwd), Encoding.UTF8);
+                unlockedVault = v;
+                currentMasterPassword = pwd;
+            }
+            else
+            {
+                try
+                {
+                    string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
+                    unlockedVault = CryptoService.DecryptVault(raw, pwd);
+                    currentMasterPassword = pwd;
+                }
+                catch (CryptographicException)
+                {
+                    lblAuthError.Text = "主密码错误，请重试";
+                    return;
+                }
+            }
+
+            lastActivityUtc = DateTime.UtcNow;
+            RebuildTrayMenu();
+            UpdateView();
+        }
+
+        private void RefreshList()
+        {
+            lstItems.Items.Clear();
+            if (unlockedVault == null) return;
+            foreach (var item in unlockedVault.items)
+            {
+                string preview = item.category == "password" ? "••••••••" :
+                                 item.category == "account" ? (item.username + " / ••••••") :
+                                 item.value;
+                lstItems.Items.Add(string.Format("[{0}] {1}  —  {2}", item.category, item.label, preview));
+            }
+        }
+
+        private void SaveVault(VaultData vault)
+        {
+            vault.updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(vault, currentMasterPassword), Encoding.UTF8);
+            unlockedVault = vault;
+            lastActivityUtc = DateTime.UtcNow;
+        }
+
+        private void LockVault()
+        {
+            unlockedVault = null;
+            currentMasterPassword = null;
+            RebuildTrayMenu();
+            UpdateView();
+        }
+
+        private void HideToTray()
+        {
+            Hide();
+            trayIcon.ShowBalloonTip(2000, "LocalFill 已最小化到托盘", "按 " + activeHotkeyText + " 可随时呼出快捷填充", ToolTipIcon.Info);
+        }
+
+        private void ShowAndActivate()
+        {
+            Show();
+            WindowState = FormWindowState.Normal;
+            TopMost = true;
+            TopMost = false;
+            Activate();
+            BringToFront();
         }
 
         private void RebuildTrayMenu()
         {
             var menu = new ContextMenuStrip();
-            menu.Items.Add("⚡ 快捷填充 (" + hotkeyWindow.ActiveHotkeyText + ")", null, (s, e) => OpenQuickPicker());
-            menu.Items.Add("📋 管理预设信息", null, (s, e) => OpenManager());
+            menu.Items.Add("⚡ 快捷填充 (" + activeHotkeyText + ")", null, (s, e) => OpenQuickPicker());
+            menu.Items.Add("📋 打开管理界面", null, (s, e) => ShowAndActivate());
             menu.Items.Add("🎲 生成强密码并复制", null, (s, e) =>
             {
-                string pwd = CryptoService.GenerateStrongPassword(16);
-                Clipboard.SetText(pwd);
+                Clipboard.SetText(CryptoService.GenerateStrongPassword(16));
                 trayIcon.ShowBalloonTip(2000, "LocalFill", "已生成 16 位强密码并复制到剪贴板", ToolTipIcon.Info);
             });
             menu.Items.Add(new ToolStripSeparator());
-
             if (unlockedVault != null)
             {
-                menu.Items.Add("🔒 立即锁定保险库", null, (s, e) => LockVault());
+                menu.Items.Add("🔒 立即锁定", null, (s, e) => LockVault());
             }
-            else
-            {
-                menu.Items.Add("🔓 解锁保险库", null, (s, e) => EnsureUnlocked());
-            }
-
             var startupItem = new ToolStripMenuItem("🚀 开机自动启动") { Checked = IsStartupEnabled() };
-            startupItem.Click += (s, e) =>
-            {
-                SetStartup(!IsStartupEnabled());
-                RebuildTrayMenu();
-            };
+            startupItem.Click += (s, e) => { SetStartup(!IsStartupEnabled()); RebuildTrayMenu(); };
             menu.Items.Add(startupItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("❌ 退出", null, (s, e) => ExitApp());
-
             trayIcon.ContextMenuStrip = menu;
         }
 
@@ -982,119 +1065,26 @@ namespace LocalFillDesktop
             using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
             {
                 if (key == null) return;
-                if (enable)
-                    key.SetValue("LocalFillDesktop", "\"" + Application.ExecutablePath + "\"");
-                else
-                    key.DeleteValue("LocalFillDesktop", false);
+                if (enable) key.SetValue("LocalFillDesktop", "\"" + Application.ExecutablePath + "\"");
+                else key.DeleteValue("LocalFillDesktop", false);
             }
-        }
-
-        private bool EnsureUnlocked()
-        {
-            if (unlockedVault != null)
-            {
-                lastActivityUtc = DateTime.UtcNow;
-                return true;
-            }
-
-            bool isSetup = !File.Exists(vaultFilePath);
-            if (activePrompt != null && !activePrompt.IsDisposed)
-            {
-                activePrompt.WindowState = FormWindowState.Normal;
-                activePrompt.TopMost = true;
-                activePrompt.Activate();
-                activePrompt.BringToFront();
-                return false;
-            }
-
-            while (true)
-            {
-                using (var dlg = new PasswordPromptDialog(isSetup))
-                {
-                    activePrompt = dlg;
-                    dlg.Icon = Theme.CreateAppIcon();
-                    dlg.ShowInTaskbar = true;
-                    var res = dlg.ShowDialog();
-                    activePrompt = null;
-                    if (res != DialogResult.OK) return false;
-                    try
-                    {
-                        if (isSetup)
-                        {
-                            var v = new VaultData
-                            {
-                                version = 1,
-                                updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                                items = new List<VaultItem>()
-                            };
-                            File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(v, dlg.Password), Encoding.UTF8);
-                            unlockedVault = v;
-                            currentMasterPassword = dlg.Password;
-                        }
-                        else
-                        {
-                            string raw = File.ReadAllText(vaultFilePath, Encoding.UTF8);
-                            unlockedVault = CryptoService.DecryptVault(raw, dlg.Password);
-                            currentMasterPassword = dlg.Password;
-                        }
-                        lastActivityUtc = DateTime.UtcNow;
-                        RebuildTrayMenu();
-                        return true;
-                    }
-                    catch (CryptographicException)
-                    {
-                        MessageBox.Show("主密码错误，请重试。", "LocalFill", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
-                }
-            }
-        }
-
-        private void SaveVault(VaultData vault)
-        {
-            vault.updatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            File.WriteAllText(vaultFilePath, CryptoService.EncryptVault(vault, currentMasterPassword), Encoding.UTF8);
-            unlockedVault = vault;
-            lastActivityUtc = DateTime.UtcNow;
-        }
-
-        private void LockVault()
-        {
-            unlockedVault = null;
-            currentMasterPassword = null;
-            if (managerForm != null && !managerForm.IsDisposed)
-            {
-                managerForm.Hide();
-            }
-            RebuildTrayMenu();
-        }
-
-        private void OpenManager()
-        {
-            if (!EnsureUnlocked()) return;
-            if (managerForm == null || managerForm.IsDisposed)
-            {
-                managerForm = new ManagerForm(() => unlockedVault, SaveVault, hotkeyWindow.ActiveHotkeyText);
-            }
-            managerForm.RefreshList();
-            managerForm.WindowState = FormWindowState.Normal;
-            managerForm.Show();
-            managerForm.TopMost = true;
-            managerForm.TopMost = false;
-            managerForm.Activate();
-            managerForm.BringToFront();
         }
 
         private void OpenQuickPicker()
         {
             IntPtr targetWindow = NativeMethods.GetForegroundWindow();
-            if (!EnsureUnlocked()) return;
-
+            if (unlockedVault == null)
+            {
+                ShowAndActivate();
+                return;
+            }
             if (unlockedVault.items.Count == 0)
             {
-                OpenManager();
+                ShowAndActivate();
                 return;
             }
 
+            lastActivityUtc = DateTime.UtcNow;
             using (var picker = new QuickPickerForm(unlockedVault.items))
             {
                 if (picker.ShowDialog() != DialogResult.OK || picker.SelectedItem == null) return;
@@ -1114,14 +1104,8 @@ namespace LocalFillDesktop
 
                 if (item.category == "account")
                 {
-                    if (mode == "username")
-                    {
-                        PasteText(item.username ?? "");
-                    }
-                    else if (mode == "password")
-                    {
-                        PasteText(item.password ?? "");
-                    }
+                    if (mode == "username") PasteText(item.username ?? "");
+                    else if (mode == "password") PasteText(item.password ?? "");
                     else
                     {
                         if (!string.IsNullOrEmpty(item.username))
@@ -1131,10 +1115,7 @@ namespace LocalFillDesktop
                             SendKeys.SendWait("{TAB}");
                             Thread.Sleep(60);
                         }
-                        if (!string.IsNullOrEmpty(item.password))
-                        {
-                            PasteText(item.password);
-                        }
+                        if (!string.IsNullOrEmpty(item.password)) PasteText(item.password);
                     }
                 }
                 else
@@ -1162,10 +1143,9 @@ namespace LocalFillDesktop
         {
             exiting = true;
             wakeupEvent.Set();
+            NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
             trayIcon.Visible = false;
-            hotkeyWindow.Dispose();
             trayIcon.Dispose();
-            uiMarshaler.Dispose();
             Application.Exit();
         }
     }
@@ -1187,7 +1167,7 @@ namespace LocalFillDesktop
                 NativeMethods.SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new TrayAppContext(wakeupEvent));
+                Application.Run(new MainForm(wakeupEvent));
             }
         }
     }
