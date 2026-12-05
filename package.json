@@ -1,0 +1,10 @@
+{
+  "name": "localfill-extension",
+  "version": "1.0.0",
+  "description": "Pure local encrypted browser extension for quick autofill of phone numbers, emails, accounts, and passwords.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests"
+  },
+  "license": "MIT"
+}

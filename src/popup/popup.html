@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalFill 本地快填</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo">⚡</span>
+        <div>
+          <div class="brand-title">LocalFill 本地快填</div>
+          <div class="brand-sub">AES-256-GCM 纯本地加密 · 零联网</div>
+        </div>
+      </div>
+      <div id="topbar-actions" class="topbar-actions hidden">
+        <button id="btn-open-generator" class="icon-btn" title="强密码生成器">🎲</button>
+        <button id="btn-open-settings" class="icon-btn" title="安全设置与备份">⚙️</button>
+        <button id="btn-lock-now" class="icon-btn danger-hover" title="立即锁定">🔒</button>
+      </div>
+    </header>
+
+    <!-- View 1: Setup -->
+    <section id="view-setup" class="view hidden">
+      <div class="card hero-card">
+        <h2>欢迎使用纯本地保险库</h2>
+        <p class="muted">
+          所有手机号、邮箱、账号与密码均通过 <strong>PBKDF2 + AES-256-GCM</strong> 在你的设备本地加密存储，不上传任何服务器。
+        </p>
+        <form id="form-setup" class="stack">
+          <label class="field">
+            <span>设置主密码（至少 4 位，建议 8 位以上）</span>
+            <input id="setup-password" type="password" autocomplete="new-password" placeholder="请输入主密码" required minlength="4" />
+          </label>
+          <div class="strength-bar">
+            <div id="setup-strength-fill" class="strength-fill"></div>
+          </div>
+          <div id="setup-strength-text" class="hint-text">主密码用于本地加解密，请务必牢记（无法远程找回）</div>
+          <label class="field">
+            <span>确认主密码</span>
+            <input id="setup-confirm" type="password" autocomplete="new-password" placeholder="再次输入主密码" required minlength="4" />
+          </label>
+          <div id="setup-error" class="error-msg hidden"></div>
+          <button type="submit" class="btn primary full">创建本地加密保险库</button>
+        </form>
+        <div class="divider"><span>或者</span></div>
+        <button id="btn-setup-import" type="button" class="btn secondary full">从加密备份文件 (.json) 恢复</button>
+      </div>
+    </section>
+
+    <!-- View 2: Unlock -->
+    <section id="view-unlock" class="view hidden">
+      <div class="card hero-card">
+        <div class="lock-banner">🔒 保险库已锁定</div>
+        <p class="muted">请输入你的主密码解锁本地预设信息。</p>
+        <form id="form-unlock" class="stack">
+          <label class="field">
+            <span>主密码</span>
+            <input id="unlock-password" type="password" autocomplete="current-password" placeholder="输入主密码解锁" required />
+          </label>
+          <div id="unlock-error" class="error-msg hidden"></div>
+          <button type="submit" class="btn primary full">解锁保险库</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- View 3: Vault -->
+    <section id="view-vault" class="view hidden">
+      <div class="toolbar">
+        <input id="search-input" type="search" class="search-input" placeholder="搜索标签、域名、手机号、邮箱..." />
+        <button id="btn-add-item" class="btn primary small">+ 新增</button>
+      </div>
+
+      <div id="category-tabs" class="tabs">
+        <button class="tab active" data-cat="all">全部</button>
+        <button class="tab" data-cat="account">🔐 账号</button>
+        <button class="tab" data-cat="phone">📱 手机</button>
+        <button class="tab" data-cat="email">📧 邮箱</button>
+        <button class="tab" data-cat="password">🔑 密码</button>
+        <button class="tab" data-cat="custom">📝 自定义</button>
+      </div>
+
+      <div id="item-list" class="item-list"></div>
+    </section>
+
+    <!-- View 4: Add / Edit Item -->
+    <section id="view-editor" class="view hidden">
+      <div class="view-header">
+        <button id="btn-editor-back" type="button" class="btn ghost small">← 返回</button>
+        <h3 id="editor-title">新增预设信息</h3>
+      </div>
+      <form id="form-editor" class="card stack">
+        <input id="edit-id" type="hidden" />
+        <label class="field">
+          <span>信息类型</span>
+          <select id="edit-category">
+            <option value="account">🔐 账号套装（账号 + 密码）</option>
+            <option value="phone">📱 手机号</option>
+            <option value="email">📧 常用邮箱</option>
+            <option value="password">🔑 常用密码</option>
+            <option value="custom">📝 自定义文本（地址/工号等）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>名称标签（方便辨识）</span>
+          <input id="edit-label" type="text" placeholder="例如：主力手机号 / GitHub 账号 / 常用注册密码" required />
+        </label>
+
+        <div id="single-value-group">
+          <label class="field">
+            <span id="single-value-label">内容值</span>
+            <div class="input-with-action">
+              <input id="edit-value" type="text" placeholder="请输入内容" />
+              <button id="btn-gen-single" type="button" class="btn secondary small hidden">随机生成</button>
+            </div>
+          </label>
+        </div>
+
+        <div id="account-value-group" class="stack hidden">
+          <label class="field">
+            <span>账号 / 邮箱 / 手机号</span>
+            <input id="edit-username" type="text" placeholder="登录用户名、邮箱或手机号" />
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <div class="input-with-action">
+              <input id="edit-password" type="password" placeholder="输入或生成强密码" />
+              <button id="btn-toggle-edit-pass" type="button" class="btn ghost small">显示</button>
+              <button id="btn-gen-account" type="button" class="btn secondary small">生成</button>
+            </div>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>绑定网站域名（可选，匹配时优先推荐）</span>
+          <div class="input-with-action">
+            <input id="edit-domain" type="text" placeholder="例如：github.com（留空则全站通用）" />
+            <button id="btn-fill-current-domain" type="button" class="btn secondary small">当前网页</button>
+          </div>
+        </label>
+
+        <label class="field">
+          <span>备注（可选）</span>
+          <input id="edit-notes" type="text" placeholder="补充说明" />
+        </label>
+
+        <div id="editor-error" class="error-msg hidden"></div>
+        <div class="row-end">
+          <button id="btn-editor-cancel" type="button" class="btn secondary">取消</button>
+          <button type="submit" class="btn primary">加密保存</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- View 5: Password Generator -->
+    <section id="view-generator" class="view hidden">
+      <div class="view-header">
+        <button id="btn-gen-back" type="button" class="btn ghost small">← 返回</button>
+        <h3>强密码生成器</h3>
+      </div>
+      <div class="card stack">
+        <div class="gen-output-box">
+          <code id="gen-result" class="gen-result"></code>
+          <div class="gen-actions">
+            <button id="btn-gen-refresh" type="button" class="btn secondary small">换一个</button>
+            <button id="btn-gen-copy" type="button" class="btn primary small">复制</button>
+          </div>
+        </div>
+        <label class="field">
+          <span>密码长度：<strong id="gen-length-val">16</strong> 位</span>
+          <input id="gen-length" type="range" min="8" max="32" value="16" />
+        </label>
+        <div class="checkbox-grid">
+          <label><input id="gen-upper" type="checkbox" checked /> 大写字母 (A-Z)</label>
+          <label><input id="gen-lower" type="checkbox" checked /> 小写字母 (a-z)</label>
+          <label><input id="gen-num" type="checkbox" checked /> 数字 (0-9)</label>
+          <label><input id="gen-sym" type="checkbox" checked /> 特殊符号 (!@#$)</label>
+        </div>
+        <button id="btn-gen-save-preset" type="button" class="btn secondary full">保存为常用密码预设</button>
+      </div>
+    </section>
+
+    <!-- View 6: Settings & Backup -->
+    <section id="view-settings" class="view hidden">
+      <div class="view-header">
+        <button id="btn-settings-back" type="button" class="btn ghost small">← 返回</button>
+        <h3>安全设置与本地备份</h3>
+      </div>
+      <div class="stack">
+        <div class="card stack">
+          <h4>安全策略</h4>
+          <label class="field">
+            <span>无操作自动锁定时间</span>
+            <select id="setting-autolock">
+              <option value="5">5 分钟</option>
+              <option value="15">15 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>复制后自动清空剪贴板</span>
+            <select id="setting-clipboard">
+              <option value="0">不自动清空</option>
+              <option value="10">10 秒后清空</option>
+              <option value="20">20 秒后清空</option>
+              <option value="45">45 秒后清空</option>
+            </select>
+          </label>
+          <label class="toggle-row">
+            <span>在网页输入框旁显示 ⚡ 快捷浮标</span>
+            <input id="setting-inline-trigger" type="checkbox" checked />
+          </label>
+        </div>
+
+        <div class="card stack">
+          <h4>本地加密备份</h4>
+          <p class="hint-text">备份文件仅包含 AES-256-GCM 密文，必须配合主密码才可导入恢复。</p>
+          <div class="row-2">
+            <button id="btn-export-backup" type="button" class="btn secondary">导出加密备份</button>
+            <button id="btn-import-backup" type="button" class="btn secondary">导入加密备份</button>
+          </div>
+        </div>
+
+        <form id="form-change-password" class="card stack">
+          <h4>修改主密码</h4>
+          <input id="cp-old" type="password" placeholder="当前主密码" required />
+          <input id="cp-new" type="password" placeholder="新主密码（至少 4 位）" required minlength="4" />
+          <input id="cp-confirm" type="password" placeholder="确认新主密码" required minlength="4" />
+          <div id="cp-error" class="error-msg hidden"></div>
+          <button type="submit" class="btn primary small">更新主密码并重加密</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Hidden file input + modal for backup import password -->
+    <input id="file-import-input" type="file" accept=".json" class="hidden" />
+    <div id="import-modal" class="modal hidden">
+      <div class="modal-card stack">
+        <h4>导入加密备份</h4>
+        <p class="hint-text">请输入该备份文件对应保险库的主密码以验证并恢复（将覆盖当前本地数据）。</p>
+        <input id="import-master-password" type="password" placeholder="输入备份文件的主密码" />
+        <div id="import-error" class="error-msg hidden"></div>
+        <div class="row-end">
+          <button id="btn-import-cancel" type="button" class="btn secondary small">取消</button>
+          <button id="btn-import-confirm" type="button" class="btn primary small">验证并导入</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

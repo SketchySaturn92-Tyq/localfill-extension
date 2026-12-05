@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "LocalFill 本地快填",
+  "version": "1.0.0",
+  "description": "纯本地加密存储的快捷表单填充插件，一键填入常用手机号、邮箱、账号与密码，零联网、零云端同步。",
+  "permissions": [
+    "storage",
+    "contextMenus",
+    "alarms",
+    "activeTab"
+  ],
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "LocalFill 本地快填",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "src/content/content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
