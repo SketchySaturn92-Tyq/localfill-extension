@@ -881,7 +881,7 @@ namespace LocalFillDesktop
             vaultFilePath = Path.Combine(dir, "vault.enc.json");
 
             uiMarshaler = new Control();
-            uiMarshaler.CreateControl();
+            IntPtr marshalerHandle = uiMarshaler.Handle;
 
             hotkeyWindow = new HiddenHotkeyWindow(OpenQuickPicker);
 
@@ -921,16 +921,17 @@ namespace LocalFillDesktop
 
             RebuildTrayMenu();
 
-            EventHandler onFirstIdle = null;
-            onFirstIdle = (s, e) =>
+            var startupTimer = new System.Windows.Forms.Timer { Interval = 150 };
+            startupTimer.Tick += (s, e) =>
             {
-                Application.Idle -= onFirstIdle;
+                startupTimer.Stop();
+                startupTimer.Dispose();
                 trayIcon.Visible = true;
                 trayIcon.ShowBalloonTip(2500, "LocalFill 已在后台运行",
                     "快捷键：" + hotkeyWindow.ActiveHotkeyText + "（双击桌面图标可随时打开设置）", ToolTipIcon.Info);
                 OpenManager();
             };
-            Application.Idle += onFirstIdle;
+            startupTimer.Start();
         }
 
         private void RebuildTrayMenu()
