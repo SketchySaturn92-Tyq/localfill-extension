@@ -227,7 +227,7 @@ function renderVaultList() {
     icon.textContent = cat.icon;
     const label = document.createElement('span');
     label.className = 'item-label';
-    label.textContent = item.label;
+    label.textContent = item.label || (item.domain || cat.label);
     titleWrap.append(icon, label);
 
     top.appendChild(titleWrap);
@@ -348,11 +348,16 @@ async function loadVaultAndShow() {
 
 function updateEditorCategoryUI() {
   const cat = document.getElementById('edit-category').value;
+  const labelField = document.getElementById('editor-label-field');
   const singleGroup = document.getElementById('single-value-group');
   const accountGroup = document.getElementById('account-value-group');
   const singleLabel = document.getElementById('single-value-label');
   const singleInput = document.getElementById('edit-value');
   const genSingleBtn = document.getElementById('btn-gen-single');
+
+  if (labelField) {
+    labelField.classList.toggle('hidden', cat === 'password');
+  }
 
   if (cat === 'account') {
     singleGroup.classList.add('hidden');

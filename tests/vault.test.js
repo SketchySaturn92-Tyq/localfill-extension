@@ -39,9 +39,9 @@ test('upsertItem and deleteItem manage vault items cleanly', () => {
   vault = deleteItem(vault, id);
   assert.equal(vault.items.length, 0);
 
-  // Optional label auto-generation
+  // Optional label: empty for password, auto-generated for others
   vault = upsertItem(vault, { category: 'password', value: 'MyStrongPass!99' });
-  assert.equal(vault.items[0].label, '常用密码');
+  assert.equal(vault.items[0].label, '');
   vault = upsertItem(vault, { category: 'email', value: 'user@example.com' });
   assert.equal(vault.items[0].label, 'user@example.com');
 });

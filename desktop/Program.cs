@@ -406,7 +406,7 @@ namespace LocalFillDesktop
         private readonly Panel pnlAccount;
         public VaultItem ResultItem { get; private set; }
 
-        public ItemEditorDialog(VaultItem existing = null)
+        public ItemEditorDialog(VaultItem existing = null, string defaultCategory = "phone")
         {
             Text = existing == null ? "新增预设信息" : "编辑预设信息";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -434,7 +434,7 @@ namespace LocalFillDesktop
                 "📝 自定义文本"
             });
 
-            var lblName = new Label { Text = "名称标签", Location = new Point(20, 72), AutoSize = true };
+            var lblName = new Label { Text = "名称标签（可选）", Location = new Point(20, 72), AutoSize = true };
             txtLabel = new TextBox { Location = new Point(20, 94), Width = 350 };
 
             pnlSingle = new Panel { Location = new Point(20, 128), Size = new Size(350, 70) };
@@ -456,9 +456,14 @@ namespace LocalFillDesktop
             cmbCat.SelectedIndexChanged += (s, e) =>
             {
                 bool isAccount = cmbCat.SelectedIndex == 2;
+                bool isPassword = cmbCat.SelectedIndex == 3;
+                lblName.Visible = !isPassword;
+                txtLabel.Visible = !isPassword;
                 pnlAccount.Visible = isAccount;
                 pnlSingle.Visible = !isAccount;
-                btnGenSingle.Visible = cmbCat.SelectedIndex == 3;
+                pnlSingle.Top = isPassword ? 74 : 128;
+                lblVal.Text = isPassword ? "密码内容" : "内容值";
+                btnGenSingle.Visible = isPassword;
             };
 
             var btnSave = new Button
@@ -473,24 +478,21 @@ namespace LocalFillDesktop
             btnSave.FlatAppearance.BorderSize = 0;
             var btnCancel = new Button { Text = "取消", Location = new Point(180, 268), Size = new Size(80, 34), DialogResult = DialogResult.Cancel };
 
+            string initialCat = existing != null ? existing.category : defaultCategory;
             if (existing != null)
             {
                 txtLabel.Text = existing.label;
                 txtValue.Text = existing.value;
                 txtUser.Text = existing.username;
                 txtPass.Text = existing.password;
-                switch (existing.category)
-                {
-                    case "phone": cmbCat.SelectedIndex = 0; break;
-                    case "email": cmbCat.SelectedIndex = 1; break;
-                    case "account": cmbCat.SelectedIndex = 2; break;
-                    case "password": cmbCat.SelectedIndex = 3; break;
-                    default: cmbCat.SelectedIndex = 4; break;
-                }
             }
-            else
+            switch (initialCat)
             {
-                cmbCat.SelectedIndex = 0;
+                case "phone": cmbCat.SelectedIndex = 0; break;
+                case "email": cmbCat.SelectedIndex = 1; break;
+                case "account": cmbCat.SelectedIndex = 2; break;
+                case "password": cmbCat.SelectedIndex = 3; break;
+                default: cmbCat.SelectedIndex = 4; break;
             }
 
             btnSave.Click += (s, e) =>
@@ -511,12 +513,12 @@ namespace LocalFillDesktop
                     return;
                 }
 
-                string label = txtLabel.Text.Trim();
-                if (string.IsNullOrEmpty(label))
+                string label = cat == "password" ? "" : txtLabel.Text.Trim();
+                if (cat != "password" && string.IsNullOrEmpty(label))
                 {
-                    if (cat == "password") label = "常用密码";
-                    else if (cat == "account") label = !string.IsNullOrEmpty(txtUser.Text.Trim()) ? txtUser.Text.Trim() : "账号套装";
-                    else label = txtValue.Text.Trim();
+                    label = cat == "account"
+                        ? (!string.IsNullOrEmpty(txtUser.Text.Trim()) ? txtUser.Text.Trim() : "账号套装")
+                        : txtValue.Text.Trim();
                 }
 
                 ResultItem = new VaultItem
@@ -545,6 +547,7 @@ namespace LocalFillDesktop
         private readonly ListBox lstItems;
         private readonly List<VaultItem> allItems;
         private List<VaultItem> filtered = new List<VaultItem>();
+        private string activeCategory = "all";
         public VaultItem SelectedItem { get; private set; }
         public string FillMode { get; private set; } // "auto", "username", "password", "copy"
 
@@ -556,7 +559,7 @@ namespace LocalFillDesktop
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
             Font = Theme.UIFont;
-            ClientSize = new Size(380, 340);
+            ClientSize = new Size(410, 375);
             TopMost = true;
             ShowInTaskbar = false;
 
@@ -569,11 +572,19 @@ namespace LocalFillDesktop
                 AutoSize = true
             };
 
-            txtSearch = new TextBox { Location = new Point(12, 34), Width = 356 };
+            txtSearch = new TextBox { Location = new Point(12, 34), Width = 386 };
+
+            var tabPanel = new FlowLayoutPanel
+            {
+                Location = new Point(12, 64),
+                Size = new Size(386, 30),
+                WrapContents = false
+            };
+
             lstItems = new ListBox
             {
-                Location = new Point(12, 66),
-                Size = new Size(356, 215),
+                Location = new Point(12, 98),
+                Size = new Size(386, 218),
                 IntegralHeight = false,
                 Font = Theme.UIFont
             };
@@ -584,7 +595,7 @@ namespace LocalFillDesktop
                 BackColor = Theme.Primary,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Location = new Point(258, 292),
+                Location = new Point(288, 328),
                 Size = new Size(110, 34)
             };
             btnFill.FlatAppearance.BorderSize = 0;
@@ -592,14 +603,14 @@ namespace LocalFillDesktop
             var btnCopy = new Button
             {
                 Text = "仅复制",
-                Location = new Point(170, 292),
+                Location = new Point(200, 328),
                 Size = new Size(80, 34)
             };
 
             var btnUserOnly = new Button
             {
                 Text = "仅填账号",
-                Location = new Point(12, 292),
+                Location = new Point(12, 328),
                 Size = new Size(76, 34),
                 Visible = false
             };
@@ -607,7 +618,7 @@ namespace LocalFillDesktop
             var btnPassOnly = new Button
             {
                 Text = "仅填密码",
-                Location = new Point(92, 292),
+                Location = new Point(92, 328),
                 Size = new Size(76, 34),
                 Visible = false
             };
@@ -627,7 +638,8 @@ namespace LocalFillDesktop
                 lstItems.Items.Clear();
                 foreach (var item in allItems)
                 {
-                    string hay = (item.label + " " + item.username + " " + (item.category == "password" ? "" : item.value)).ToLowerInvariant();
+                    if (activeCategory != "all" && item.category != activeCategory) continue;
+                    string hay = (item.label + " " + item.username + " " + item.value).ToLowerInvariant();
                     if (string.IsNullOrEmpty(q) || hay.Contains(q))
                     {
                         filtered.Add(item);
@@ -637,6 +649,47 @@ namespace LocalFillDesktop
                 if (lstItems.Items.Count > 0) lstItems.SelectedIndex = 0;
                 updateButtons();
             };
+
+            var catDefs = new[]
+            {
+                new[] { "all", "全部" },
+                new[] { "phone", "📱手机" },
+                new[] { "email", "📧邮箱" },
+                new[] { "password", "🔑密码" },
+                new[] { "account", "🔐账号" },
+                new[] { "custom", "📝其他" }
+            };
+            var tabButtons = new List<Button>();
+            foreach (var def in catDefs)
+            {
+                string catKey = def[0];
+                var tabBtn = new Button
+                {
+                    Text = def[1],
+                    AutoSize = true,
+                    Height = 24,
+                    Margin = new Padding(0, 0, 4, 0),
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Microsoft YaHei UI", 8f),
+                    BackColor = catKey == "all" ? Theme.Primary : Color.FromArgb(241, 245, 249),
+                    ForeColor = catKey == "all" ? Color.White : Theme.Text
+                };
+                tabBtn.FlatAppearance.BorderSize = 0;
+                tabBtn.Tag = catKey;
+                tabBtn.Click += (s, e) =>
+                {
+                    activeCategory = catKey;
+                    foreach (var b in tabButtons)
+                    {
+                        bool sel = (string)b.Tag == activeCategory;
+                        b.BackColor = sel ? Theme.Primary : Color.FromArgb(241, 245, 249);
+                        b.ForeColor = sel ? Color.White : Theme.Text;
+                    }
+                    refreshList();
+                };
+                tabButtons.Add(tabBtn);
+                tabPanel.Controls.Add(tabBtn);
+            }
 
             Action<string> submit = (mode) =>
             {
@@ -675,21 +728,29 @@ namespace LocalFillDesktop
             btnUserOnly.Click += (s, e) => submit("username");
             btnPassOnly.Click += (s, e) => submit("password");
 
-            Controls.AddRange(new Control[] { lbl, txtSearch, lstItems, btnUserOnly, btnPassOnly, btnCopy, btnFill });
+            Controls.AddRange(new Control[] { lbl, txtSearch, tabPanel, lstItems, btnUserOnly, btnPassOnly, btnCopy, btnFill });
             CancelButton = new Button { DialogResult = DialogResult.Cancel };
             refreshList();
         }
 
         private static string FormatRow(VaultItem item)
         {
+            if (item.category == "password")
+            {
+                return "🔑 " + item.value;
+            }
+            if (item.category == "account")
+            {
+                string title = string.IsNullOrEmpty(item.label) ? item.username : item.label;
+                return string.Format("🔐 {0}   ({1} · {2})", title, item.username, item.password);
+            }
             string icon = item.category == "phone" ? "📱" :
-                          item.category == "email" ? "📧" :
-                          item.category == "account" ? "🔐" :
-                          item.category == "password" ? "🔑" : "📝";
-            string preview = item.category == "password" ? "••••••••" :
-                             item.category == "account" ? (item.username + " · ••••••") :
-                             item.value;
-            return string.Format("{0} {1}   ({2})", icon, item.label, preview);
+                          item.category == "email" ? "📧" : "📝";
+            if (string.IsNullOrEmpty(item.label) || item.label == item.value)
+            {
+                return string.Format("{0} {1}", icon, item.value);
+            }
+            return string.Format("{0} {1}   ({2})", icon, item.label, item.value);
         }
     }
 
@@ -718,6 +779,8 @@ namespace LocalFillDesktop
 
         private readonly Panel pnlVault;
         private readonly ListBox lstItems;
+        private string activeCategory = "all";
+        private List<VaultItem> visibleItems = new List<VaultItem>();
 
         public MainForm(EventWaitHandle wakeupEvent)
         {
@@ -770,13 +833,61 @@ namespace LocalFillDesktop
                 Text = string.Format("⚡ 全局快捷填充：{0}（在任意软件输入框按下即可呼出）", activeHotkeyText),
                 ForeColor = Theme.Primary,
                 Font = Theme.BoldFont,
-                Location = new Point(16, 14),
+                Location = new Point(16, 12),
                 AutoSize = true
             };
+
+            var mainTabsPanel = new FlowLayoutPanel
+            {
+                Location = new Point(16, 38),
+                Size = new Size(448, 30),
+                WrapContents = false
+            };
+            var mainCatDefs = new[]
+            {
+                new[] { "all", "全部" },
+                new[] { "phone", "📱手机" },
+                new[] { "email", "📧邮箱" },
+                new[] { "password", "🔑密码" },
+                new[] { "account", "🔐账号" },
+                new[] { "custom", "📝其他" }
+            };
+            var mainTabBtns = new List<Button>();
+            foreach (var def in mainCatDefs)
+            {
+                string catKey = def[0];
+                var tb = new Button
+                {
+                    Text = def[1],
+                    AutoSize = true,
+                    Height = 25,
+                    Margin = new Padding(0, 0, 5, 0),
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Microsoft YaHei UI", 8.5f),
+                    BackColor = catKey == "all" ? Theme.Primary : Color.FromArgb(241, 245, 249),
+                    ForeColor = catKey == "all" ? Color.White : Theme.Text
+                };
+                tb.FlatAppearance.BorderSize = 0;
+                tb.Tag = catKey;
+                tb.Click += (s, e) =>
+                {
+                    activeCategory = catKey;
+                    foreach (var b in mainTabBtns)
+                    {
+                        bool sel = (string)b.Tag == activeCategory;
+                        b.BackColor = sel ? Theme.Primary : Color.FromArgb(241, 245, 249);
+                        b.ForeColor = sel ? Color.White : Theme.Text;
+                    }
+                    RefreshList();
+                };
+                mainTabBtns.Add(tb);
+                mainTabsPanel.Controls.Add(tb);
+            }
+
             lstItems = new ListBox
             {
-                Location = new Point(16, 44),
-                Size = new Size(448, 298),
+                Location = new Point(16, 72),
+                Size = new Size(448, 270),
                 IntegralHeight = false
             };
 
@@ -797,7 +908,8 @@ namespace LocalFillDesktop
 
             btnAdd.Click += (s, e) =>
             {
-                using (var dlg = new ItemEditorDialog())
+                string defCat = activeCategory != "all" ? activeCategory : "phone";
+                using (var dlg = new ItemEditorDialog(null, defCat))
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
@@ -810,12 +922,15 @@ namespace LocalFillDesktop
             btnEdit.Click += (s, e) =>
             {
                 int idx = lstItems.SelectedIndex;
-                if (idx < 0 || idx >= unlockedVault.items.Count) return;
-                using (var dlg = new ItemEditorDialog(unlockedVault.items[idx]))
+                if (idx < 0 || idx >= visibleItems.Count) return;
+                var target = visibleItems[idx];
+                int realIdx = unlockedVault.items.IndexOf(target);
+                if (realIdx < 0) return;
+                using (var dlg = new ItemEditorDialog(target))
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
-                        unlockedVault.items[idx] = dlg.ResultItem;
+                        unlockedVault.items[realIdx] = dlg.ResultItem;
                         SaveVault(unlockedVault);
                         RefreshList();
                     }
@@ -824,15 +939,15 @@ namespace LocalFillDesktop
             btnDelete.Click += (s, e) =>
             {
                 int idx = lstItems.SelectedIndex;
-                if (idx < 0 || idx >= unlockedVault.items.Count) return;
-                unlockedVault.items.RemoveAt(idx);
+                if (idx < 0 || idx >= visibleItems.Count) return;
+                unlockedVault.items.Remove(visibleItems[idx]);
                 SaveVault(unlockedVault);
                 RefreshList();
             };
             btnLock.Click += (s, e) => LockVault();
             btnHide.Click += (s, e) => HideToTray();
 
-            pnlVault.Controls.AddRange(new Control[] { lblHint, lstItems, btnAdd, btnEdit, btnDelete, btnLock, btnHide });
+            pnlVault.Controls.AddRange(new Control[] { lblHint, mainTabsPanel, lstItems, btnAdd, btnEdit, btnDelete, btnLock, btnHide });
             Controls.Add(pnlAuth);
             Controls.Add(pnlVault);
 
@@ -1014,13 +1129,30 @@ namespace LocalFillDesktop
         private void RefreshList()
         {
             lstItems.Items.Clear();
+            visibleItems = new List<VaultItem>();
             if (unlockedVault == null) return;
             foreach (var item in unlockedVault.items)
             {
-                string preview = item.category == "password" ? "••••••••" :
-                                 item.category == "account" ? (item.username + " / ••••••") :
-                                 item.value;
-                lstItems.Items.Add(string.Format("[{0}] {1}  —  {2}", item.category, item.label, preview));
+                if (activeCategory != "all" && item.category != activeCategory) continue;
+                visibleItems.Add(item);
+                if (item.category == "password")
+                {
+                    lstItems.Items.Add("🔑 " + item.value);
+                }
+                else if (item.category == "account")
+                {
+                    string title = string.IsNullOrEmpty(item.label) ? item.username : item.label;
+                    lstItems.Items.Add(string.Format("🔐 {0}  —  {1} / {2}", title, item.username, item.password));
+                }
+                else
+                {
+                    string icon = item.category == "phone" ? "📱" :
+                                  item.category == "email" ? "📧" : "📝";
+                    if (string.IsNullOrEmpty(item.label) || item.label == item.value)
+                        lstItems.Items.Add(string.Format("{0} {1}", icon, item.value));
+                    else
+                        lstItems.Items.Add(string.Format("{0} {1}  —  {2}", icon, item.label, item.value));
+                }
             }
         }
 

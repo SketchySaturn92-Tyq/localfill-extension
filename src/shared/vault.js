@@ -73,12 +73,8 @@ export function createItem(data) {
     throw new Error('VALUE_REQUIRED');
   }
   const cleanValue = category === 'password' ? value : value.trim();
-  if (!label) {
-    if (category === 'password') {
-      label = domain ? `${domain} 密码` : '常用密码';
-    } else {
-      label = cleanValue.length > 24 ? `${cleanValue.slice(0, 24)}…` : cleanValue;
-    }
+  if (!label && category !== 'password') {
+    label = cleanValue.length > 24 ? `${cleanValue.slice(0, 24)}…` : cleanValue;
   }
   return {
     id: data?.id || generateId(),

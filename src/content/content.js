@@ -500,7 +500,7 @@
         const titleEl = document.createElement('div');
         titleEl.className = 'lf-item-title';
         const labelSpan = document.createElement('span');
-        labelSpan.textContent = item.label;
+        labelSpan.textContent = item.category === 'password' ? item.preview : (item.label || item.preview);
         titleEl.appendChild(labelSpan);
         if (item.domainMatched) {
           const matchBadge = document.createElement('span');
@@ -511,7 +511,9 @@
 
         const subEl = document.createElement('div');
         subEl.className = 'lf-item-sub';
-        subEl.textContent = `${meta.name} · ${item.preview}`;
+        subEl.textContent = item.category === 'password'
+          ? (item.domain ? `${meta.name} · ${item.domain}` : meta.name)
+          : `${meta.name} · ${item.preview}`;
 
         bodyEl.appendChild(titleEl);
         bodyEl.appendChild(subEl);
