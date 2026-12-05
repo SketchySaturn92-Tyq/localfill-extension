@@ -18,6 +18,7 @@ namespace LocalFillDesktop
         public const int WM_HOTKEY = 0x0312;
         public const uint MOD_ALT = 0x0001;
         public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_SHIFT = 0x0004;
         public const uint MOD_NOREPEAT = 0x4000;
 
         [DllImport("user32.dll")]
@@ -241,6 +242,13 @@ namespace LocalFillDesktop
 
         public static Icon CreateAppIcon()
         {
+            try
+            {
+                var assoc = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (assoc != null) return assoc;
+            }
+            catch { }
+
             using (var bmp = new Bitmap(32, 32))
             using (var g = Graphics.FromImage(bmp))
             {
@@ -692,13 +700,13 @@ namespace LocalFillDesktop
         private readonly Func<VaultData> getVault;
         private readonly Action<VaultData> saveVault;
 
-        public ManagerForm(Func<VaultData> getVault, Action<VaultData> saveVault)
+        public ManagerForm(Func<VaultData> getVault, Action<VaultData> saveVault, string activeHotkeyText)
         {
             this.getVault = getVault;
             this.saveVault = saveVault;
 
             Text = "LocalFill 桌面版 - 预设信息管理";
-            Size = new Size(480, 420);
+            Size = new Size(490, 430);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Bg;
             Font = Theme.UIFont;
@@ -706,8 +714,9 @@ namespace LocalFillDesktop
 
             var lblHint = new Label
             {
-                Text = "在任意软件或网页输入框按下 Ctrl + Alt + F 即可呼出快填窗口",
-                ForeColor = Theme.Muted,
+                Text = string.Format("全局快捷填充热键：{0}（在任意软件输入框按下即可呼出）", activeHotkeyText),
+                ForeColor = Theme.Primary,
+                Font = Theme.BoldFont,
                 Location = new Point(16, 12),
                 AutoSize = true
             };
@@ -808,22 +817,43 @@ namespace LocalFillDesktop
         private readonly string vaultFilePath;
         private readonly NotifyIcon trayIcon;
         private readonly HiddenHotkeyWindow hotkeyWindow;
+        private readonly Control uiMarshaler;
+        private readonly EventWaitHandle wakeupEvent;
         private readonly System.Windows.Forms.Timer autoLockTimer;
         private VaultData unlockedVault;
         private string currentMasterPassword;
         private DateTime lastActivityUtc = DateTime.UtcNow;
         private ManagerForm managerForm;
+        private volatile bool exiting;
 
         private class HiddenHotkeyWindow : NativeWindow, IDisposable
         {
             private readonly Action onHotkey;
+            public string ActiveHotkeyText { get; private set; }
+
             public HiddenHotkeyWindow(Action onHotkey)
             {
                 this.onHotkey = onHotkey;
                 CreateHandle(new CreateParams());
-                // Ctrl + Alt + F (VK_F = 0x46)
-                NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
-                    NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, 0x46);
+                if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                    NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, 0x46))
+                {
+                    ActiveHotkeyText = "Ctrl + Alt + F";
+                }
+                else if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                    NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, 0x4C))
+                {
+                    ActiveHotkeyText = "Ctrl + Shift + L";
+                }
+                else if (NativeMethods.RegisterHotKey(Handle, HOTKEY_ID,
+                    NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, 0x46))
+                {
+                    ActiveHotkeyText = "Alt + Shift + F";
+                }
+                else
+                {
+                    ActiveHotkeyText = "热键被占用（请点击托盘图标）";
+                }
             }
 
             protected override void WndProc(ref Message m)
@@ -842,21 +872,25 @@ namespace LocalFillDesktop
             }
         }
 
-        public TrayAppContext()
+        public TrayAppContext(EventWaitHandle wakeupEvent)
         {
+            this.wakeupEvent = wakeupEvent;
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalFill");
             Directory.CreateDirectory(dir);
             vaultFilePath = Path.Combine(dir, "vault.enc.json");
 
+            uiMarshaler = new Control();
+            uiMarshaler.CreateControl();
+
+            hotkeyWindow = new HiddenHotkeyWindow(OpenQuickPicker);
+
             trayIcon = new NotifyIcon
             {
                 Icon = Theme.CreateAppIcon(),
-                Text = "LocalFill 本地快填 (Ctrl+Alt+F)",
+                Text = "LocalFill 本地快填 (" + hotkeyWindow.ActiveHotkeyText + ")",
                 Visible = true
             };
-            trayIcon.DoubleClick += (s, e) => OpenQuickPicker();
-
-            hotkeyWindow = new HiddenHotkeyWindow(OpenQuickPicker);
+            trayIcon.DoubleClick += (s, e) => OpenManager();
 
             autoLockTimer = new System.Windows.Forms.Timer { Interval = 30000 };
             autoLockTimer.Tick += (s, e) =>
@@ -868,14 +902,44 @@ namespace LocalFillDesktop
             };
             autoLockTimer.Start();
 
+            var wakeThread = new Thread(() =>
+            {
+                while (!exiting)
+                {
+                    if (this.wakeupEvent.WaitOne(1000) && !exiting)
+                    {
+                        try
+                        {
+                            uiMarshaler.BeginInvoke((Action)(() => OpenManager()));
+                        }
+                        catch { }
+                    }
+                }
+            }) { IsBackground = true };
+            wakeThread.Start();
+
             RebuildTrayMenu();
-            trayIcon.ShowBalloonTip(2500, "LocalFill 已在后台运行", "在任意输入框按 Ctrl + Alt + F 即可快捷填入预设信息", ToolTipIcon.Info);
+
+            EventHandler onFirstIdle = null;
+            onFirstIdle = (s, e) =>
+            {
+                Application.Idle -= onFirstIdle;
+                trayIcon.Visible = false;
+                trayIcon.Visible = true;
+                trayIcon.ShowBalloonTip(2500, "LocalFill 已在后台运行",
+                    "快捷键：" + hotkeyWindow.ActiveHotkeyText + "（双击桌面图标可随时打开设置）", ToolTipIcon.Info);
+                if (!File.Exists(vaultFilePath))
+                {
+                    OpenManager();
+                }
+            };
+            Application.Idle += onFirstIdle;
         }
 
         private void RebuildTrayMenu()
         {
             var menu = new ContextMenuStrip();
-            menu.Items.Add("⚡ 快捷填充 (Ctrl+Alt+F)", null, (s, e) => OpenQuickPicker());
+            menu.Items.Add("⚡ 快捷填充 (" + hotkeyWindow.ActiveHotkeyText + ")", null, (s, e) => OpenQuickPicker());
             menu.Items.Add("📋 管理预设信息", null, (s, e) => OpenManager());
             menu.Items.Add("🎲 生成强密码并复制", null, (s, e) =>
             {
@@ -997,7 +1061,7 @@ namespace LocalFillDesktop
             if (!EnsureUnlocked()) return;
             if (managerForm == null || managerForm.IsDisposed)
             {
-                managerForm = new ManagerForm(() => unlockedVault, SaveVault);
+                managerForm = new ManagerForm(() => unlockedVault, SaveVault, hotkeyWindow.ActiveHotkeyText);
             }
             managerForm.RefreshList();
             managerForm.Show();
@@ -1080,9 +1144,12 @@ namespace LocalFillDesktop
 
         private void ExitApp()
         {
+            exiting = true;
+            wakeupEvent.Set();
             trayIcon.Visible = false;
             hotkeyWindow.Dispose();
             trayIcon.Dispose();
+            uiMarshaler.Dispose();
             Application.Exit();
         }
     }
@@ -1094,16 +1161,17 @@ namespace LocalFillDesktop
         {
             bool createdNew;
             using (var mutex = new Mutex(true, "LocalFillDesktopSingleInstanceMutex", out createdNew))
+            using (var wakeupEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "LocalFillDesktopWakeupEvent"))
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show("LocalFill 已在系统托盘中运行，按 Ctrl + Alt + F 即可呼出。", "LocalFill", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    wakeupEvent.Set();
                     return;
                 }
                 NativeMethods.SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new TrayAppContext());
+                Application.Run(new TrayAppContext(wakeupEvent));
             }
         }
     }

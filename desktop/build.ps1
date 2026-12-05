@@ -6,8 +6,11 @@ if (-not (Test-Path $csc)) {
 
 $outExe = Join-Path $PSScriptRoot 'LocalFill.exe'
 $src = Join-Path $PSScriptRoot 'Program.cs'
+$ico = Join-Path $PSScriptRoot 'app.ico'
 
-& $csc /nologo /optimize+ /target:winexe /out:$outExe `
+$icoArg = if (Test-Path $ico) { "/win32icon:$ico" } else { "" }
+
+& $csc /nologo /optimize+ /target:winexe /out:$outExe $icoArg `
   /r:System.dll `
   /r:System.Drawing.dll `
   /r:System.Windows.Forms.dll `
