@@ -824,6 +824,7 @@ namespace LocalFillDesktop
         private string currentMasterPassword;
         private DateTime lastActivityUtc = DateTime.UtcNow;
         private ManagerForm managerForm;
+        private PasswordPromptDialog activePrompt;
         private volatile bool exiting;
 
         private class HiddenHotkeyWindow : NativeWindow, IDisposable
@@ -924,14 +925,10 @@ namespace LocalFillDesktop
             onFirstIdle = (s, e) =>
             {
                 Application.Idle -= onFirstIdle;
-                trayIcon.Visible = false;
                 trayIcon.Visible = true;
                 trayIcon.ShowBalloonTip(2500, "LocalFill 已在后台运行",
                     "快捷键：" + hotkeyWindow.ActiveHotkeyText + "（双击桌面图标可随时打开设置）", ToolTipIcon.Info);
-                if (!File.Exists(vaultFilePath))
-                {
-                    OpenManager();
-                }
+                OpenManager();
             };
             Application.Idle += onFirstIdle;
         }
@@ -1000,11 +997,25 @@ namespace LocalFillDesktop
             }
 
             bool isSetup = !File.Exists(vaultFilePath);
+            if (activePrompt != null && !activePrompt.IsDisposed)
+            {
+                activePrompt.WindowState = FormWindowState.Normal;
+                activePrompt.TopMost = true;
+                activePrompt.Activate();
+                activePrompt.BringToFront();
+                return false;
+            }
+
             while (true)
             {
                 using (var dlg = new PasswordPromptDialog(isSetup))
                 {
-                    if (dlg.ShowDialog() != DialogResult.OK) return false;
+                    activePrompt = dlg;
+                    dlg.Icon = Theme.CreateAppIcon();
+                    dlg.ShowInTaskbar = true;
+                    var res = dlg.ShowDialog();
+                    activePrompt = null;
+                    if (res != DialogResult.OK) return false;
                     try
                     {
                         if (isSetup)
@@ -1064,8 +1075,12 @@ namespace LocalFillDesktop
                 managerForm = new ManagerForm(() => unlockedVault, SaveVault, hotkeyWindow.ActiveHotkeyText);
             }
             managerForm.RefreshList();
+            managerForm.WindowState = FormWindowState.Normal;
             managerForm.Show();
+            managerForm.TopMost = true;
+            managerForm.TopMost = false;
             managerForm.Activate();
+            managerForm.BringToFront();
         }
 
         private void OpenQuickPicker()
