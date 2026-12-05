@@ -124,7 +124,7 @@
         padding: 6px 8px;
         font-size: 11px;
         font-weight: 600;
-        color: #6b7280;
+        color: #374151;
         border-bottom: 1px solid #f3f4f6;
         margin-bottom: 4px;
       }
@@ -191,7 +191,7 @@
         padding: 14px 10px;
         text-align: center;
         font-size: 12px;
-        color: #4b5563;
+        color: #374151;
         line-height: 1.5;
       }
       .lf-lock-title {

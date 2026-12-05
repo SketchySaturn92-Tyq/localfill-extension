@@ -278,12 +278,14 @@ async function handleMessage(message, sender) {
   // Actions callable by content scripts (strictly limited surface)
   if (type === 'GET_SUGGESTIONS') {
     const settings = await getSettings();
-    const encrypted = await getEncryptedVault();
     const session = await getSessionState();
 
     if (!session || !session.vault) {
+      const encrypted = await getEncryptedVault();
+      const nativeStatus = encrypted ? { available: false } : await callNativeHost({ action: 'STATUS' });
+      const initialized = Boolean(encrypted) || Boolean(nativeStatus.available && nativeStatus.exists);
       return {
-        initialized: Boolean(encrypted),
+        initialized,
         unlocked: false,
         showInlineTrigger: settings.showInlineTrigger,
         fieldType: 'generic',
@@ -291,16 +293,32 @@ async function handleMessage(message, sender) {
       };
     }
 
+    let items = session.vault.items || [];
+    if (session.nativeSync && session.masterPassword) {
+      const refreshed = await callNativeHost({
+        action: 'UNLOCK',
+        masterPassword: session.masterPassword
+      });
+      if (refreshed.available && refreshed.ok && refreshed.vault) {
+        items = refreshed.vault.items || [];
+        await saveSessionState({
+          vault: refreshed.vault,
+          masterPassword: session.masterPassword,
+          nativeSync: true
+        });
+      }
+    }
+
     const fieldType = detectFieldType(message.fieldMeta || {});
     const suggestions = rankItemsForField(
-      session.vault.items || [],
+      items,
       fieldType,
       message.hostname || '',
       { revealSecrets: true }
     );
 
     return {
-      initialized: Boolean(encrypted),
+      initialized: true,
       unlocked: true,
       showInlineTrigger: settings.showInlineTrigger,
       fieldType,
